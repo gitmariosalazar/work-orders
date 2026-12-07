@@ -1173,7 +1173,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
   }
 
   // ─────────────────────────────────────────────────────────────────────────
-  // Hook automático: avanza acometidas.solicitud cuando la OT ligada cambia
+  // Hook automático: avanza tramites.solicitud cuando la OT ligada cambia
   // de estado. Se ejecuta dentro de la transacción padre.
   // ─────────────────────────────────────────────────────────────────────────
   private async advanceSolicitudFromOT(
@@ -1215,7 +1215,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           sol.estado AS estado_solicitud
         FROM work_orders.orden_trabajo ot
         JOIN work_orders.tipo_trabajo tt ON tt.id_tipo_trabajo = ot.id_tipo_trabajo
-        LEFT JOIN acometidas.solicitud sol ON sol.id_solicitud = ot.id_entidad_origen
+        LEFT JOIN tramites.solicitud sol ON sol.id_solicitud = ot.id_entidad_origen
         WHERE ot.id_orden_trabajo = $1::uuid
         LIMIT 1;
       `,
@@ -1297,7 +1297,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
     // Ejecutar la transición atómica de la solicitud usando la función existente
     await client.query(
       `
-        SELECT acometidas.fn_cambiar_estado_solicitud(
+        SELECT tramites.fn_cambiar_estado_solicitud(
           $1::uuid,
           $2,
           $3::uuid,
@@ -2406,7 +2406,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           WHERE h.id_orden_trabajo = ot.id_orden_trabajo
           )                                                               AS historial_estados
 
-      FROM acometidas.solicitud_orden_trabajo         sot
+      FROM tramites.solicitud_orden_trabajo         sot
       JOIN  work_orders.orden_trabajo                 ot   ON ot.id_orden_trabajo  = sot.id_orden_trabajo
       JOIN  work_orders.cat_estado_orden              eot  ON eot.codigo           = ot.estado
       JOIN  work_orders.tipo_trabajo                  tt   ON tt.id_tipo_trabajo   = ot.id_tipo_trabajo
