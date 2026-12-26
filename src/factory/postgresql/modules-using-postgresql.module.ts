@@ -8,6 +8,7 @@ import { PostgreSqlWorkOrderWorkerAssignmentModule } from '../../modules/worker-
 import { PostgreSqlWorkOrderAttachmentsModule } from '../../modules/work-order-attachments/infrastructure/modules/postgresql/postgresql.work-order-attachments.module';
 import { PostgreSqlProcessWorkOrderModule } from '../../modules/process-work-order/infrastructure/modules/postgresql/postgresql.process-work-order.module';
 import { PostgreSqlDashboardModule } from '../../modules/dashboard/infrastructure/modules/postgresql/postgresql.dashboard.module';
+import { PostgreSqlCrewModule } from '../../modules/crews/infrastructure/modules/postgresql/postgresql.crew.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { PostgreSqlDashboardModule } from '../../modules/dashboard/infrastructur
     PostgreSqlWorkOrderAttachmentsModule,
     PostgreSqlProcessWorkOrderModule,
     PostgreSqlDashboardModule,
+    PostgreSqlCrewModule,
   ],
   controllers: [],
   providers: [],

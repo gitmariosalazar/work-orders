@@ -21,17 +21,32 @@ export class PostgresqlWorkOrderWorkerAssignmentPersistence implements Interface
   ): Promise<WorkOrderWorkerAssignmentResponse[] | null> {
     try {
       const query = `
-        INSERT INTO work_orders.asignacion_orden_trabajo_trabajador (
+        INSERT INTO work_orders.asignacion_trabajador_orden (
           id_orden_trabajo,
           id_trabajador,
-          id_rol
+          id_rol,
+          origen_asignacion,
+          created_by
         )
-        VALUES ($1, $2, $3)
+        SELECT
+          $1::uuid,
+          $2::uuid,
+          $3,
+          CASE WHEN ot.id_cuadrilla_asignada IS NOT NULL THEN 'REFUERZO' ELSE 'INDIVIDUAL' END,
+          ot.created_by
+        FROM work_orders.orden_trabajo ot
+        WHERE ot.id_orden_trabajo = $1::uuid
+          AND ot.is_deleted = FALSE
+        ON CONFLICT (id_orden_trabajo, id_trabajador) DO UPDATE
+          SET is_deleted = FALSE,
+              deleted_at = NULL,
+              id_rol     = EXCLUDED.id_rol,
+              updated_at = NOW()
         RETURNING
           id_asignacion AS assignment_id,
           id_orden_trabajo AS work_order_id,
           id_trabajador AS worker_id,
-          id_rol AS rol_id,
+          COALESCE(id_rol, 0) AS rol_id,
           fecha_asignacion AS assigned_date;
       `;
 

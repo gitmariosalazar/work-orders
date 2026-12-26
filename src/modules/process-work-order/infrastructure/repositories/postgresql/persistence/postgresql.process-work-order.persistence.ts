@@ -403,31 +403,63 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
   async assignWorkOrderToCrew(
     assignWorkOrderToCrew: AssignWorkOrderToCrewCommand,
   ): Promise<ProcessWorkOrderResponse | null> {
-    // El personal se gestiona individualmente vía addWorkerToWorkOrder.
     return this.databaseService.transaction(async (client) => {
-      await client.query(
+      const isPrimaryCrew = assignWorkOrderToCrew.isPrimaryCrew ?? true;
+
+      const assignedRows = await client.query<{
+        id_asignacion: string;
+        processed_at: Date;
+      }>(
         `
-            UPDATE work_orders.orden_trabajo
-            SET usuario_asignacion = $2::uuid,
-                fecha_asignacion = NOW(),
-                updated_at = NOW()
-            WHERE id_orden_trabajo = $1::uuid
-              AND is_deleted = FALSE;
-          `,
+          SELECT
+            work_orders.fn_asignar_cuadrilla_a_orden(
+              $1::uuid,
+              $2::uuid,
+              $3::uuid,
+              $4::boolean,
+              $5::timestamptz,
+              $6::timestamptz,
+              $7::varchar,
+              $8::text
+            )::text AS id_asignacion,
+            NOW()   AS processed_at;
+        `,
         [
           assignWorkOrderToCrew.workOrderId,
+          assignWorkOrderToCrew.crewId,
           assignWorkOrderToCrew.assignedByUserId,
+          isPrimaryCrew,
+          assignWorkOrderToCrew.scheduledStartAt ?? null,
+          assignWorkOrderToCrew.scheduledEndAt ?? null,
+          assignWorkOrderToCrew.reassignmentReasonCode ?? null,
+          assignWorkOrderToCrew.comment ?? null,
         ],
       );
 
-      return this.transitionWorkOrderWithClient(
+      const snapshot = await this.getOrderSnapshot(
         client,
         assignWorkOrderToCrew.workOrderId,
-        'ASIGNADA',
-        assignWorkOrderToCrew.assignedByUserId,
-        assignWorkOrderToCrew.comment ?? 'Assigned.',
+      );
+
+      return this.mapSnapshotToResponse(
         'assign_work_order_to_crew',
-        {},
+        assignedRows[0]?.id_asignacion ?? assignWorkOrderToCrew.workOrderId,
+        assignWorkOrderToCrew.workOrderId,
+        snapshot?.order_code ?? assignWorkOrderToCrew.workOrderId,
+        snapshot?.cadastral_key ?? null,
+        null,
+        null,
+        snapshot?.current_status ?? 'ASIGNADA',
+        snapshot?.current_status_name ?? 'Asignada',
+        assignWorkOrderToCrew.assignedByUserId,
+        assignWorkOrderToCrew.assignedByUserId,
+        null,
+        assignedRows[0]?.processed_at ?? new Date(),
+        {
+          crewId: assignWorkOrderToCrew.crewId,
+          isPrimaryCrew,
+          assignedLeaderId: snapshot?.assigned_user_id ?? null,
+        },
       );
     });
   }
@@ -501,11 +533,12 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
         `
           INSERT INTO work_orders.inspeccion_preparacion (
             id_orden_trabajo,
+            id_cuadrilla,
             pasa_revision,
             observaciones,
             created_by
           )
-          VALUES ($1::uuid, $2, $3, $4::uuid)
+          VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid)
           RETURNING
             id_inspeccion::TEXT AS record_id,
             id_orden_trabajo::TEXT AS work_order_id,
@@ -513,6 +546,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
         `,
         [
           createPreparationInspection.workOrderId,
+          createPreparationInspection.crewId ?? null,
           createPreparationInspection.passed,
           createPreparationInspection.observations ?? null,
           createPreparationInspection.createdByUserId,
@@ -1404,6 +1438,21 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
     cmd: AddWorkerToWorkOrderCommand,
   ): Promise<ProcessWorkOrderResponse | null> {
     return this.databaseService.transaction(async (client) => {
+      if (cmd.isResponsible) {
+        await client.query(
+          `
+            UPDATE work_orders.asignacion_trabajador_orden
+            SET es_responsable = FALSE,
+                updated_at     = NOW()
+            WHERE id_orden_trabajo = $1::uuid
+              AND id_trabajador   <> $2::uuid
+              AND es_responsable   = TRUE
+              AND is_deleted       = FALSE;
+          `,
+          [cmd.workOrderId, cmd.workerId],
+        );
+      }
+
       const result = await client.query<GenericRecordRow>(
         `
           INSERT INTO work_orders.asignacion_trabajador_orden (
@@ -1411,14 +1460,31 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
             id_trabajador,
             id_rol,
             es_responsable,
+            origen_asignacion,
             created_by
           )
-          VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid)
+          SELECT
+            $1::uuid,
+            $2::uuid,
+            $3,
+            $4,
+            CASE WHEN ot.id_cuadrilla_asignada IS NOT NULL THEN 'REFUERZO' ELSE 'INDIVIDUAL' END,
+            $5::uuid
+          FROM work_orders.orden_trabajo ot
+          WHERE ot.id_orden_trabajo = $1::uuid
+            AND ot.is_deleted = FALSE
           ON CONFLICT (id_orden_trabajo, id_trabajador) DO UPDATE
-            SET is_deleted = FALSE,
-                id_rol = EXCLUDED.id_rol,
-                es_responsable = EXCLUDED.es_responsable,
-                updated_at = NOW()
+            SET is_deleted        = FALSE,
+                deleted_at        = NULL,
+                id_rol            = EXCLUDED.id_rol,
+                es_responsable    = EXCLUDED.es_responsable,
+                origen_asignacion = CASE
+                  WHEN work_orders.asignacion_trabajador_orden.id_asignacion_cuadrilla IS NOT NULL
+                       AND work_orders.asignacion_trabajador_orden.is_deleted = FALSE
+                  THEN work_orders.asignacion_trabajador_orden.origen_asignacion
+                  ELSE EXCLUDED.origen_asignacion
+                END,
+                updated_at        = NOW()
           RETURNING
             id_asignacion::TEXT AS record_id,
             id_orden_trabajo::TEXT AS work_order_id,
@@ -1549,6 +1615,21 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
       const items: ProcessWorkOrderResponse[] = [];
 
       for (const worker of cmd.workers) {
+        if (worker.isResponsible) {
+          await client.query(
+            `
+              UPDATE work_orders.asignacion_trabajador_orden
+              SET es_responsable = FALSE,
+                  updated_at     = NOW()
+              WHERE id_orden_trabajo = $1::uuid
+                AND id_trabajador   <> $2::uuid
+                AND es_responsable   = TRUE
+                AND is_deleted       = FALSE;
+            `,
+            [cmd.workOrderId, worker.workerId],
+          );
+        }
+
         const result = await client.query<GenericRecordRow>(
           `
             INSERT INTO work_orders.asignacion_trabajador_orden (
@@ -1556,14 +1637,31 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
               id_trabajador,
               id_rol,
               es_responsable,
+              origen_asignacion,
               created_by
             )
-            VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid)
+            SELECT
+              $1::uuid,
+              $2::uuid,
+              $3,
+              $4,
+              CASE WHEN ot.id_cuadrilla_asignada IS NOT NULL THEN 'REFUERZO' ELSE 'INDIVIDUAL' END,
+              $5::uuid
+            FROM work_orders.orden_trabajo ot
+            WHERE ot.id_orden_trabajo = $1::uuid
+              AND ot.is_deleted = FALSE
             ON CONFLICT (id_orden_trabajo, id_trabajador) DO UPDATE
-              SET is_deleted     = FALSE,
-                  id_rol         = EXCLUDED.id_rol,
-                  es_responsable = EXCLUDED.es_responsable,
-                  updated_at     = NOW()
+              SET is_deleted        = FALSE,
+                  deleted_at        = NULL,
+                  id_rol            = EXCLUDED.id_rol,
+                  es_responsable    = EXCLUDED.es_responsable,
+                  origen_asignacion = CASE
+                    WHEN work_orders.asignacion_trabajador_orden.id_asignacion_cuadrilla IS NOT NULL
+                         AND work_orders.asignacion_trabajador_orden.is_deleted = FALSE
+                    THEN work_orders.asignacion_trabajador_orden.origen_asignacion
+                    ELSE EXCLUDED.origen_asignacion
+                  END,
+                  updated_at        = NOW()
             RETURNING
               id_asignacion::TEXT      AS record_id,
               id_orden_trabajo::TEXT   AS work_order_id,

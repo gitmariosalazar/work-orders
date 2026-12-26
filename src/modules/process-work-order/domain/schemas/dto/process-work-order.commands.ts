@@ -17,6 +17,10 @@ export interface AssignWorkOrderToCrewCommand {
   crewId: string;
   assignedByUserId: string;
   comment?: string;
+  isPrimaryCrew?: boolean;
+  scheduledStartAt?: string | null;
+  scheduledEndAt?: string | null;
+  reassignmentReasonCode?: string | null;
 }
 
 export interface AssignWorkOrderToWorkerCommand {
