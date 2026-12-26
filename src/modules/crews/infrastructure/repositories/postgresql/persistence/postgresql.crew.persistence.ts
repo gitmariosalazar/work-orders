@@ -1098,88 +1098,92 @@ export class PostgresqlCrewPersistence implements InterfaceCrewRepository {
   async updateCrewAssignmentStatus(
     request: UpdateCrewAssignmentStatusRequest,
   ): Promise<CrewDispatchResultResponse> {
-    return this.databaseService.transaction<CrewDispatchResultResponse>(
-      async (client) => {
-        const currentRows = await client.query<{
-          id_asignacion_cuadrilla: string;
-          id_orden_trabajo: string;
-          id_cuadrilla: string;
-          codigo_estado: CrewAssignmentStatusCode;
-          es_cuadrilla_principal: boolean;
-        }>(
-          `SELECT id_asignacion_cuadrilla::text,
-                  id_orden_trabajo::text,
-                  id_cuadrilla::text,
-                  codigo_estado,
-                  es_cuadrilla_principal
-           FROM work_orders.asignacion_cuadrilla_orden
-           WHERE id_asignacion_cuadrilla = $1::uuid
-             AND is_deleted = FALSE
-           FOR UPDATE;`,
-          [request.assignmentId],
-        );
-
-        if (currentRows.length === 0) {
-          throw new RpcException({
-            statusCode: statusCode.NOT_FOUND,
-            message: `Asignación de cuadrilla ${request.assignmentId} no encontrada.`,
-          });
-        }
-
-        const current = currentRows[0];
-        if (
-          !CrewDispatchPolicy.canTransitionAssignmentStatus(
-            current.codigo_estado,
-            request.statusCode,
-          )
-        ) {
-          throw new RpcException({
-            statusCode: statusCode.CONFLICT,
-            message: `Transición de asignación inválida: ${current.codigo_estado} → ${request.statusCode}.`,
-          });
-        }
-
-        const isClosing =
-          request.statusCode === 'COMPLETADA' ||
-          request.statusCode === 'REASIGNADA' ||
-          request.statusCode === 'CANCELADA';
-
-        await client.query(
-          `UPDATE work_orders.asignacion_cuadrilla_orden
-           SET codigo_estado        = $2,
-               es_asignacion_actual = CASE WHEN $3 THEN FALSE ELSE es_asignacion_actual END,
-               fecha_aceptacion     = CASE WHEN $2 = 'ACEPTADA'  AND fecha_aceptacion    IS NULL THEN NOW() ELSE fecha_aceptacion    END,
-               fecha_en_camino      = CASE WHEN $2 = 'EN_CAMINO' AND fecha_en_camino     IS NULL THEN NOW() ELSE fecha_en_camino     END,
-               fecha_llegada_sitio  = CASE WHEN $2 = 'EN_SITIO'  AND fecha_llegada_sitio IS NULL THEN NOW() ELSE fecha_llegada_sitio END,
-               fecha_fin_asignacion = CASE WHEN $3 AND fecha_fin_asignacion IS NULL THEN NOW() ELSE fecha_fin_asignacion END,
-               observaciones        = COALESCE($4, observaciones),
-               updated_at           = NOW()
-           WHERE id_asignacion_cuadrilla = $1::uuid;`,
-          [
-            request.assignmentId,
-            request.statusCode,
-            isClosing,
-            request.observations?.trim() || null,
-          ],
-        );
-
-        if (isClosing) {
-          await client.query(
-            `SELECT work_orders.fn_recalcular_estado_cuadrilla($1::uuid);`,
-            [current.id_cuadrilla],
+    try {
+      return await this.databaseService.transaction<CrewDispatchResultResponse>(
+        async (client) => {
+          const currentRows = await client.query<{
+            id_asignacion_cuadrilla: string;
+            id_orden_trabajo: string;
+            id_cuadrilla: string;
+            codigo_estado: CrewAssignmentStatusCode;
+            es_cuadrilla_principal: boolean;
+          }>(
+            `SELECT id_asignacion_cuadrilla::text,
+                    id_orden_trabajo::text,
+                    id_cuadrilla::text,
+                    codigo_estado,
+                    es_cuadrilla_principal
+             FROM work_orders.asignacion_cuadrilla_orden
+             WHERE id_asignacion_cuadrilla = $1::uuid
+               AND is_deleted = FALSE
+             FOR UPDATE;`,
+            [request.assignmentId],
           );
-        }
 
-        return new CrewDispatchResultResponse({
-          assignmentId: current.id_asignacion_cuadrilla,
-          workOrderId: current.id_orden_trabajo,
-          crewId: current.id_cuadrilla,
-          isPrimaryCrew: current.es_cuadrilla_principal,
-          action: 'STATUS_UPDATED',
-          processedAt: new Date().toISOString(),
-        });
-      },
-    );
+          if (currentRows.length === 0) {
+            throw new RpcException({
+              statusCode: statusCode.NOT_FOUND,
+              message: `Asignación de cuadrilla ${request.assignmentId} no encontrada.`,
+            });
+          }
+
+          const current = currentRows[0];
+          if (
+            !CrewDispatchPolicy.canTransitionAssignmentStatus(
+              current.codigo_estado,
+              request.statusCode,
+            )
+          ) {
+            throw new RpcException({
+              statusCode: statusCode.CONFLICT,
+              message: `Transición de asignación inválida: ${current.codigo_estado} → ${request.statusCode}.`,
+            });
+          }
+
+          const isClosing =
+            request.statusCode === 'COMPLETADA' ||
+            request.statusCode === 'REASIGNADA' ||
+            request.statusCode === 'CANCELADA';
+
+          await client.query(
+            `UPDATE work_orders.asignacion_cuadrilla_orden
+             SET codigo_estado        = $2::varchar,
+                 es_asignacion_actual = CASE WHEN $3::boolean THEN FALSE ELSE es_asignacion_actual END,
+                 fecha_aceptacion     = CASE WHEN $2::varchar = 'ACEPTADA'  AND fecha_aceptacion    IS NULL THEN NOW() ELSE fecha_aceptacion    END,
+                 fecha_en_camino      = CASE WHEN $2::varchar = 'EN_CAMINO' AND fecha_en_camino     IS NULL THEN NOW() ELSE fecha_en_camino     END,
+                 fecha_llegada_sitio  = CASE WHEN $2::varchar = 'EN_SITIO'  AND fecha_llegada_sitio IS NULL THEN NOW() ELSE fecha_llegada_sitio END,
+                 fecha_fin_asignacion = CASE WHEN $3::boolean AND fecha_fin_asignacion IS NULL THEN NOW() ELSE fecha_fin_asignacion END,
+                 observaciones        = COALESCE($4::text, observaciones),
+                 updated_at           = NOW()
+             WHERE id_asignacion_cuadrilla = $1::uuid;`,
+            [
+              request.assignmentId,
+              request.statusCode,
+              isClosing,
+              request.observations?.trim() || null,
+            ],
+          );
+
+          if (isClosing) {
+            await client.query(
+              `SELECT work_orders.fn_recalcular_estado_cuadrilla($1::uuid);`,
+              [current.id_cuadrilla],
+            );
+          }
+
+          return new CrewDispatchResultResponse({
+            assignmentId: current.id_asignacion_cuadrilla,
+            workOrderId: current.id_orden_trabajo,
+            crewId: current.id_cuadrilla,
+            isPrimaryCrew: current.es_cuadrilla_principal,
+            action: 'STATUS_UPDATED',
+            processedAt: new Date().toISOString(),
+          });
+        },
+      );
+    } catch (error: unknown) {
+      this.rethrowPgError(error);
+    }
   }
 
   async syncPendingOrdersMembers(
