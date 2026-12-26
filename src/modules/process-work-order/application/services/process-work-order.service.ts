@@ -3,6 +3,7 @@ import { RpcException } from '@nestjs/microservices';
 import { statusCode } from '../../../../settings/environments/status-code';
 import { InterfaceProcessWorkOrderRepository } from '../../domain/contracts/process-work-order.interface.repository';
 import { ProcessWorkOrderRequest } from '../../domain/schemas/dto/request/process-work-order.request';
+import { CreateWorkOrderFromIncidentCommand } from '../../domain/schemas/dto/request/create-work-order-from-incident.command';
 import {
   ProcessWorkOrderBatchResponse,
   ProcessWorkOrderResponse,
@@ -70,20 +71,18 @@ export class ProcessWorkOrderService implements InterfaceProcessWorkOrderUseCase
   }
 
   async createWorkOrderFromIncident(
-    incidentCode: string,
-    userIdCreator: string,
-    userIdAssignee: string,
+    command: CreateWorkOrderFromIncidentCommand,
   ): Promise<ProcessWorkOrderResponse | null> {
     try {
-      this.validateString(incidentCode, 'incidentCode');
-      this.validateString(userIdCreator, 'userIdCreator');
-      this.validateString(userIdAssignee, 'userIdAssignee');
+      this.validateString(command.incidentCode, 'incidentCode');
+      this.validateString(command.userIdCreator, 'userIdCreator');
+      if (command.userIdAssignee && command.userIdAssignee.trim().length > 0) {
+        this.validateString(command.userIdAssignee, 'userIdAssignee');
+      }
 
       const result =
         await this.processWorkOrderRepository.createWorkOrderFromIncident(
-          incidentCode,
-          userIdCreator,
-          userIdAssignee,
+          command,
         );
 
       if (!result) {

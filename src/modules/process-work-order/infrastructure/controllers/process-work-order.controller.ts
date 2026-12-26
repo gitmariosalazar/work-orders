@@ -2,6 +2,7 @@ import { Controller } from '@nestjs/common';
 import { MessagePattern } from '@nestjs/microservices';
 import { ProcessWorkOrderService } from '../../application/services/process-work-order.service';
 import { ProcessWorkOrderRequest } from '../../domain/schemas/dto/request/process-work-order.request';
+import { CreateWorkOrderFromIncidentCommand } from '../../domain/schemas/dto/request/create-work-order-from-incident.command';
 import {
   AddAdditionalCostCommand,
   AddAdditionalCostsBatchCommand,
@@ -37,13 +38,22 @@ export class ProcessWorkOrderController {
   async createWorkOrderFromIncident(payload: {
     incidentCode: string;
     userIdCreator: string;
-    userIdAssignee: string;
+    userIdAssignee?: string | null;
+    telefonos?: string | null;
+    parroquia?: string | null;
+    barrio?: string | null;
+    tipoCalle?: string | null;
+    callePrincipal?: string | null;
+    calleSecundaria?: string | null;
+    referencia?: string | null;
+    observacion?: string | null;
+    descripcionTrabajo?: string | null;
+    nombreCliente?: string | null;
+    cedulaCliente?: string | null;
+    sectorCuenta?: string | null;
   }) {
-    const { incidentCode, userIdCreator, userIdAssignee } = payload;
     return this.processWorkOrderService.createWorkOrderFromIncident(
-      incidentCode,
-      userIdCreator,
-      userIdAssignee,
+      new CreateWorkOrderFromIncidentCommand(payload),
     );
   }
 

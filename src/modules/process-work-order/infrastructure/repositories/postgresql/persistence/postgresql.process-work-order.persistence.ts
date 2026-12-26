@@ -31,6 +31,7 @@ import {
   RemoveWorkerFromWorkOrderCommand,
 } from '../../../../domain/schemas/dto/process-work-order.commands';
 import { ProcessWorkOrderRequest } from '../../../../domain/schemas/dto/request/process-work-order.request';
+import { CreateWorkOrderFromIncidentCommand } from '../../../../domain/schemas/dto/request/create-work-order-from-incident.command';
 import {
   OrdenTrabajoDetalle,
   OrdenTrabajoTracking,
@@ -199,10 +200,45 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
   }
 
   async createWorkOrderFromIncident(
-    incidentCode: string,
-    userIdCreator: string,
-    userIdAssignee: string,
+    command: CreateWorkOrderFromIncidentCommand,
   ): Promise<ProcessWorkOrderResponse | null> {
+    const cleanText = (value?: string | null): string | null => {
+      const trimmed = (value ?? '').trim();
+      return trimmed.length > 0 ? trimmed : null;
+    };
+
+    const userIdAssignee = cleanText(command.userIdAssignee);
+    const telefonos = cleanText(command.telefonos);
+    const parroquia = cleanText(command.parroquia);
+    const barrio = cleanText(command.barrio);
+    const tipoCalle = cleanText(command.tipoCalle);
+    const callePrincipal = cleanText(command.callePrincipal);
+    const calleSecundaria = cleanText(command.calleSecundaria);
+    const referencia = cleanText(command.referencia);
+    const observacion = cleanText(command.observacion);
+    const descripcionTrabajo = cleanText(command.descripcionTrabajo);
+    const nombreCliente = cleanText(command.nombreCliente);
+    const cedulaCliente = cleanText(command.cedulaCliente);
+    const sectorCuenta = cleanText(command.sectorCuenta);
+
+    const direccionCompuesta =
+      callePrincipal && calleSecundaria
+        ? `${callePrincipal} Y ${calleSecundaria}`
+        : callePrincipal;
+
+    const extraMetadata: Record<string, string> = {};
+    if (telefonos) extraMetadata.telefonos = telefonos;
+    if (parroquia) extraMetadata.parroquia = parroquia;
+    if (barrio) extraMetadata.barrio = barrio;
+    if (tipoCalle) extraMetadata.tipoCalle = tipoCalle;
+    if (callePrincipal) extraMetadata.callePrincipal = callePrincipal;
+    if (calleSecundaria) extraMetadata.calleSecundaria = calleSecundaria;
+    if (referencia) extraMetadata.referencia = referencia;
+    if (observacion) extraMetadata.observacion = observacion;
+    if (nombreCliente) extraMetadata.nombreCliente = nombreCliente;
+    if (cedulaCliente) extraMetadata.cedulaCliente = cedulaCliente;
+    if (sectorCuenta) extraMetadata.sectorCuenta = sectorCuenta;
+
     return this.databaseService.transaction(async (client) => {
       const query = `
         WITH incidente_data AS (
@@ -210,19 +246,20 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 im.incidente_id,
                 im.codigo_incidente,
                 im.descripcion_reporte,
-                COALESCE(im.direccion_referencia, a.direccion, a.referencia, 'Sin dirección') AS direccion,
+                COALESCE(NULLIF(TRIM($5::text), ''), im.direccion_referencia, a.direccion, a.referencia, 'Sin dirección') AS direccion,
+                COALESCE(NULLIF(TRIM($4::text), ''), a.referencia, im.direccion_referencia) AS ubicacion_detalles,
                 im.coordenadas,
                 im.prioridad,
                 im.origen_reporte,
                 im.usuario_reporta_id,
                 im.datos_reportante,
-                a.cliente_id,
-                a.clave_catastral,
+                COALESCE(a.cliente_id, NULLIF(TRIM($9::varchar), '')) AS cliente_id,
+                COALESCE(a.clave_catastral, NULLIF(TRIM($10::varchar), '')) AS clave_catastral,
                 tim.nombre AS nombre_tipo_incidente
             FROM public.incidente_medidor im
             LEFT JOIN public.acometida a ON a.acometida_id = im.acometida_id
             LEFT JOIN public.tipo_incidente_medidor tim ON tim.tipo_incidente_id = im.tipo_incidente_id
-            WHERE im.codigo_incidente = $1 -- O im.incidente_id = $1 dependiendo qué envíes
+            WHERE im.codigo_incidente = $1::text
         ),
         prioridad_data AS (
             SELECT id_prioridad FROM work_orders.prioridad_orden_trabajo 
@@ -237,7 +274,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 (SELECT tim.id_tipo_trabajo_default
                    FROM public.incidente_medidor im
                    JOIN public.tipo_incidente_medidor tim ON tim.tipo_incidente_id = im.tipo_incidente_id
-                  WHERE im.codigo_incidente = $1),
+                  WHERE im.codigo_incidente = $1::text),
                 (SELECT id_tipo_trabajo FROM work_orders.tipo_trabajo WHERE id_tipo_trabajo = 12),
                 1
             ) AS id_tipo_trabajo
@@ -253,11 +290,13 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 clave_catastral,
                 estado,
                 direccion,
+                ubicacion_detalles,
                 geom_punto,
                 created_by,
                 descripcion,
                 metadata,
                 usuario_asignado,
+                usuario_asignacion,
                 fecha_asignacion
             )
             SELECT 
@@ -270,15 +309,17 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 i.clave_catastral,
                 CASE WHEN $3::uuid IS NOT NULL THEN 'ASIGNADA' ELSE 'NOTIFICADA' END,
                 i.direccion,
+                LEFT(i.ubicacion_detalles, 255),
                 i.coordenadas,
-                COALESCE($2, i.usuario_reporta_id), -- Si envías $2 desde el token, usará ese ID.
-                i.descripcion_reporte,
+                COALESCE($2::uuid, i.usuario_reporta_id),
+                COALESCE(NULLIF(TRIM($6::text), ''), i.descripcion_reporte),
                 jsonb_build_object(
                     'codigo_incidente', i.codigo_incidente,
                     'origen_reporte', i.origen_reporte,
                     'datos_reportante', i.datos_reportante
-                ),
+                ) || COALESCE($7::jsonb, '{}'::jsonb),
                 $3::uuid,
+                CASE WHEN $3::uuid IS NOT NULL THEN COALESCE($2::uuid, i.usuario_reporta_id) ELSE NULL END,
                 CASE WHEN $3::uuid IS NOT NULL THEN NOW() ELSE NULL END
             FROM incidente_data i
             CROSS JOIN prioridad_data p
@@ -300,6 +341,19 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 created_by
             FROM insert_ot
             WHERE usuario_asignado IS NOT NULL
+        ),
+        insert_observacion_inicial AS (
+            INSERT INTO work_orders.observaciones_orden_trabajo (
+                id_orden_trabajo,
+                texto,
+                created_by
+            )
+            SELECT
+                id_orden_trabajo,
+                TRIM($8::text),
+                created_by
+            FROM insert_ot
+            WHERE NULLIF(TRIM($8::text), '') IS NOT NULL
         ),
         update_incidente AS (
             UPDATE public.incidente_medidor im
@@ -349,7 +403,18 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
         current_status_name: string | null;
         created_by_user_id: string;
         processed_at: Date;
-      }>(query, [incidentCode, userIdCreator, userIdAssignee ?? null]);
+      }>(query, [
+        command.incidentCode,
+        command.userIdCreator,
+        userIdAssignee,
+        referencia,
+        direccionCompuesta,
+        descripcionTrabajo,
+        JSON.stringify(extraMetadata),
+        observacion,
+        cedulaCliente,
+        sectorCuenta,
+      ]);
 
       if (rows.length === 0) {
         throw new RpcException({

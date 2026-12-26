@@ -27,6 +27,7 @@ import {
   OrdenTrabajoVistaCliente,
   WorkOrderListItem,
 } from '../../domain/schemas/dto/response/work-orders.get.response';
+import type { CreateWorkOrderFromIncidentCommand } from '../../domain/schemas/dto/request/create-work-order-from-incident.command';
 import { UserParams } from '../../../../shared/policies/work-order-user.policy';
 
 export interface InterfaceProcessWorkOrderUseCase {
@@ -34,9 +35,7 @@ export interface InterfaceProcessWorkOrderUseCase {
     createWorkOrder: CreateWorkOrderCommand,
   ): Promise<ProcessWorkOrderResponse | null>;
   createWorkOrderFromIncident(
-    incidentCode: string,
-    userIdCreator: string,
-    userIdAssignee: string,
+    command: CreateWorkOrderFromIncidentCommand,
   ): Promise<ProcessWorkOrderResponse | null>;
   processWorkOrder(
     processWorkOrder: ProcessWorkOrderRequest,
