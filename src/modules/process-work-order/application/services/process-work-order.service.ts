@@ -283,7 +283,11 @@ export class ProcessWorkOrderService implements InterfaceProcessWorkOrderUseCase
         'materialId',
       );
       this.validatePositiveNumber(addWorkOrderMaterial.quantity, 'quantity');
-      this.validatePositiveNumber(addWorkOrderMaterial.unitCost, 'unitCost');
+      this.validatePositiveNumber(
+        addWorkOrderMaterial.unitCost,
+        'unitCost',
+        true,
+      );
       this.validateString(
         addWorkOrderMaterial.createdByUserId,
         'createdByUserId',
@@ -327,7 +331,11 @@ export class ProcessWorkOrderService implements InterfaceProcessWorkOrderUseCase
           `materials[${i}].materialId`,
         );
         this.validatePositiveNumber(m.quantity, `materials[${i}].quantity`);
-        this.validatePositiveNumber(m.unitCost, `materials[${i}].unitCost`);
+        this.validatePositiveNumber(
+          m.unitCost,
+          `materials[${i}].unitCost`,
+          true,
+        );
       });
 
       const result =
@@ -353,7 +361,7 @@ export class ProcessWorkOrderService implements InterfaceProcessWorkOrderUseCase
       this.validateString(addAdditionalCost.workOrderId, 'workOrderId');
       this.validateString(addAdditionalCost.concept, 'concept');
       this.validatePositiveNumber(addAdditionalCost.quantity, 'quantity');
-      this.validatePositiveNumber(addAdditionalCost.unitCost, 'unitCost');
+      this.validatePositiveNumber(addAdditionalCost.unitCost, 'unitCost', true);
       this.validateString(addAdditionalCost.createdByUserId, 'createdByUserId');
 
       const result =
@@ -391,7 +399,7 @@ export class ProcessWorkOrderService implements InterfaceProcessWorkOrderUseCase
       cmd.costs.forEach((c, i) => {
         this.validateString(c.concept, `costs[${i}].concept`);
         this.validatePositiveNumber(c.quantity, `costs[${i}].quantity`);
-        this.validatePositiveNumber(c.unitCost, `costs[${i}].unitCost`);
+        this.validatePositiveNumber(c.unitCost, `costs[${i}].unitCost`, true);
       });
 
       const result =
@@ -732,11 +740,17 @@ export class ProcessWorkOrderService implements InterfaceProcessWorkOrderUseCase
     }
   }
 
-  private validatePositiveNumber(value: number, fieldName: string): void {
-    if (typeof value !== 'number' || Number.isNaN(value) || value <= 0) {
+  private validatePositiveNumber(
+    value: number,
+    fieldName: string,
+    allowZero = false,
+  ): void {
+    const isInvalid = allowZero ? value < 0 : value <= 0;
+
+    if (typeof value !== 'number' || Number.isNaN(value) || isInvalid) {
       throw new RpcException({
         statusCode: statusCode.BAD_REQUEST,
-        message: `${fieldName} must be a positive number.`,
+        message: `${fieldName} must be a ${allowZero ? 'non-negative' : 'positive'} number.`,
       });
     }
   }
