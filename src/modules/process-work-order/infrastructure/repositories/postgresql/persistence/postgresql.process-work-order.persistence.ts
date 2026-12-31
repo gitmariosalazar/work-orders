@@ -720,16 +720,18 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
     markWorkOrderExecutionStarted: ProcessWorkOrderRequest,
   ): Promise<ProcessWorkOrderResponse | null> {
     return this.databaseService.transaction(async (client) => {
-      await client.query(
-        `
-          UPDATE work_orders.orden_trabajo
-          SET fecha_inicio_campo = NOW(),
-              updated_at = NOW()
-          WHERE id_orden_trabajo = $1::uuid
-            AND is_deleted = FALSE;
-        `,
-        [markWorkOrderExecutionStarted.workOrderId],
-      );
+      if (markWorkOrderExecutionStarted.newStatus?.startsWith('EN_PROCESO')) {
+        await client.query(
+          `
+            UPDATE work_orders.orden_trabajo
+            SET fecha_inicio_campo = COALESCE(fecha_inicio_campo, NOW()),
+                updated_at = NOW()
+            WHERE id_orden_trabajo = $1::uuid
+              AND is_deleted = FALSE;
+          `,
+          [markWorkOrderExecutionStarted.workOrderId],
+        );
+      }
 
       return this.transitionWorkOrderWithClient(
         client,
@@ -1191,6 +1193,20 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
       `,
       [workOrderId, newStatus, userId, comment],
     );
+
+    // Cualquier camino hacia EN_PROCESO* registra el inicio en campo (si aún no se registró)
+    if (newStatus.startsWith('EN_PROCESO')) {
+      await client.query(
+        `
+          UPDATE work_orders.orden_trabajo
+          SET fecha_inicio_campo = COALESCE(fecha_inicio_campo, NOW()),
+              updated_at = NOW()
+          WHERE id_orden_trabajo = $1::uuid
+            AND is_deleted = FALSE;
+        `,
+        [workOrderId],
+      );
+    }
 
     // Cualquier camino hacia COMPLETADA registra quién y cuándo completó
     if (newStatus.endsWith('COMPLETADA')) {
@@ -1958,7 +1974,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 WHEN 10 THEN 'octubre'    WHEN 11 THEN 'noviembre' WHEN 12 THEN 'diciembre'
             END || ', ' || EXTRACT(YEAR FROM ot.fecha_creacion)::TEXT       AS fecha_creacion_es,
             ot.fecha_asignacion,
-            ot.fecha_inicio_campo,
+            COALESCE(ot.fecha_inicio_campo, ini_h.fecha_cambio)             AS fecha_inicio_campo,
             ot.fecha_completada,
             ot.created_at,
             ot.updated_at,
@@ -1968,7 +1984,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 ::NUMERIC(10,2)                                             AS horas_totales_proceso,
             (EXTRACT(EPOCH FROM (ot.fecha_asignacion - ot.fecha_creacion)) / 3600)
                 ::NUMERIC(10,2)                                             AS horas_hasta_asignacion,
-            (EXTRACT(EPOCH FROM (ot.fecha_completada - ot.fecha_inicio_campo)) / 3600)
+            (EXTRACT(EPOCH FROM (ot.fecha_completada - COALESCE(ot.fecha_inicio_campo, ini_h.fecha_cambio))) / 3600)
                 ::NUMERIC(10,2)                                             AS horas_ejecucion_campo,
 
             -- ── SLA ───────────────────────────────────────────────────────────────────
@@ -2252,6 +2268,16 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
         LEFT JOIN public.usuarios                       uc       ON uc.usuario_id       = ot.created_by
         LEFT JOIN public.empleados                      emp_crea ON emp_crea.usuario_id = ot.created_by
 
+        -- Primer paso a EN_PROCESO* (respaldo histórico de fecha_inicio_campo)
+        LEFT JOIN LATERAL (
+            SELECT h.fecha_cambio
+            FROM work_orders.historial_estado_orden_trabajo h
+            WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+              AND h.estado_nuevo IN ('EN_PROCESO', 'EN_PROCESO_INSPECCION', 'EN_PROCESO_INSTALACION')
+            ORDER BY h.fecha_cambio ASC, h.id_historial ASC
+            LIMIT 1
+        ) ini_h ON TRUE
+
         -- Último movimiento del historial
         LEFT JOIN LATERAL (
             SELECT h.fecha_cambio, h.descripcion_cambio, h.estado_nuevo
@@ -2412,7 +2438,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
               ::NUMERIC(10,2)                                             AS horas_totales_proceso,
           (EXTRACT(EPOCH FROM (ot.fecha_asignacion - ot.fecha_creacion)) / 3600)
               ::NUMERIC(10,2)                                             AS horas_hasta_asignacion,
-          (EXTRACT(EPOCH FROM (ot.fecha_completada - ot.fecha_inicio_campo)) / 3600)
+          (EXTRACT(EPOCH FROM (ot.fecha_completada - COALESCE(ot.fecha_inicio_campo, ini_h.fecha_cambio))) / 3600)
               ::NUMERIC(10,2)                                             AS horas_ejecucion_campo,
           (pot.sla_horas - (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600))
               ::NUMERIC(10,2)                                             AS horas_restantes_sla,
@@ -2429,7 +2455,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           -- ── Hitos de tiempo ───────────────────────────────────────────────────────
           ot.fecha_creacion,
           ot.fecha_asignacion,
-          ot.fecha_inicio_campo,
+          COALESCE(ot.fecha_inicio_campo, ini_h.fecha_cambio)             AS fecha_inicio_campo,
           ot.fecha_completada,
           ot.created_at,
           ot.updated_at,
@@ -2592,6 +2618,14 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
       LEFT JOIN public.usuarios                       uc           ON uc.usuario_id           = ot.created_by
       LEFT JOIN public.empleados                      emp_crea     ON emp_crea.usuario_id     = ot.created_by
       LEFT JOIN LATERAL (
+          SELECT h.fecha_cambio
+          FROM work_orders.historial_estado_orden_trabajo h
+          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+            AND h.estado_nuevo IN ('EN_PROCESO', 'EN_PROCESO_INSPECCION', 'EN_PROCESO_INSTALACION')
+          ORDER BY h.fecha_cambio ASC, h.id_historial ASC
+          LIMIT 1
+      ) ini_h ON TRUE
+      LEFT JOIN LATERAL (
           SELECT h.fecha_cambio, h.descripcion_cambio, h.estado_nuevo
           FROM work_orders.historial_estado_orden_trabajo h
           WHERE h.id_orden_trabajo = ot.id_orden_trabajo
@@ -2741,7 +2775,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           -- ── Hitos de tiempo (para mostrar línea de tiempo al cliente) ─────────────
           ot.fecha_creacion,
           ot.fecha_asignacion,
-          ot.fecha_inicio_campo,
+          COALESCE(ot.fecha_inicio_campo, ini_h.fecha_cambio)             AS fecha_inicio_campo,
           ot.fecha_completada,
           ot.created_at,
           ot.updated_at,
@@ -2906,6 +2940,14 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
       LEFT JOIN public.empleados                    emp_asig ON emp_asig.usuario_id   = ot.usuario_asignado
       LEFT JOIN public.empleados                    emp_cierre ON emp_cierre.usuario_id = ot.usuario_completacion
       LEFT JOIN LATERAL (
+          SELECT h.fecha_cambio
+          FROM work_orders.historial_estado_orden_trabajo h
+          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+            AND h.estado_nuevo IN ('EN_PROCESO', 'EN_PROCESO_INSPECCION', 'EN_PROCESO_INSTALACION')
+          ORDER BY h.fecha_cambio ASC, h.id_historial ASC
+          LIMIT 1
+      ) ini_h ON TRUE
+      LEFT JOIN LATERAL (
           SELECT h.fecha_cambio, h.descripcion_cambio
           FROM work_orders.historial_estado_orden_trabajo h
           WHERE h.id_orden_trabajo = ot.id_orden_trabajo
@@ -3008,7 +3050,8 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
 
         ot.fecha_creacion                               AS creation_date,
         ot.fecha_asignacion                             AS assignation_date,
-        ot.fecha_inicio_campo                           AS field_start_date,
+        COALESCE(ot.fecha_inicio_campo, ini_h.fecha_cambio)
+                                                        AS field_start_date,
         ot.fecha_completada                             AS completion_date,
         ot.created_at                                   AS created_at,
         ot.updated_at                                   AS updated_at,
@@ -3063,6 +3106,14 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
       ) emp ON c.cliente_id IS NOT NULL
       LEFT JOIN work_orders.departamento_trabajo dt ON tt.id_departamento = dt.id_departamento
       LEFT JOIN work_orders.prioridad_orden_trabajo pot ON ot.id_prioridad = pot.id_prioridad
+      LEFT JOIN LATERAL (
+        SELECT h.fecha_cambio
+        FROM work_orders.historial_estado_orden_trabajo h
+        WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+          AND h.estado_nuevo IN ('EN_PROCESO', 'EN_PROCESO_INSPECCION', 'EN_PROCESO_INSTALACION')
+        ORDER BY h.fecha_cambio ASC, h.id_historial ASC
+        LIMIT 1
+      ) ini_h ON TRUE
       WHERE ot.is_deleted = FALSE
       AND (
         $1::text IS NULL
