@@ -1857,15 +1857,19 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
             ot.version,
             ot.estado,
             ceo.nombre                                                      AS estado_label,
+            ceo.descripcion                                                 AS estado_descripcion,
             ot.origen,
             coo.nombre                                                      AS origen_label,
             ot.codigo_entidad_origen                                        AS codigo_entidad_origen,
             ot.id_entidad_origen,
 
             -- ── Clasificación ─────────────────────────────────────────────────────────
+            ot.id_tipo_trabajo,
             tt.nombre                                                       AS tipo_trabajo,
             tt.descripcion                                                  AS tipo_trabajo_descripcion,
+            dep.id_departamento,
             dep.nombre                                                      AS departamento,
+            ot.id_prioridad,
             pot.nivel                                                       AS prioridad,
             pot.sla_horas,
 
@@ -1874,9 +1878,9 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
             ot.ubicacion_detalles,
             ot.clave_catastral,
             CASE
-                WHEN ot.clave_catastral IS NOT NULL THEN
+                WHEN a.acometida_id IS NOT NULL THEN
                     jsonb_build_object(
-                        'connection_id',       a.acometida_id,
+                        'connection_id',      a.acometida_id,
                         'rate_id',            t.tarifa_id,
                         'rate_name',          t.descripcion,
                         'category_id',        cat.categoria_id,
@@ -1886,18 +1890,18 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                         'sector',             a.sector,
                         'account',            a.cuenta,
                         'location', CASE
-                                                  WHEN a.coordenadas IS NOT NULL THEN
-                                                    jsonb_build_object(
-                                                        'lat', public.ST_Y(a.coordenadas),
-                                                        'lng', public.ST_X(a.coordenadas)
-                                                    )
-                                                  ELSE NULL
-                                                END
+                                        WHEN a.coordenadas IS NOT NULL THEN
+                                          jsonb_build_object(
+                                              'lat', public.ST_Y(a.coordenadas),
+                                              'lng', public.ST_X(a.coordenadas)
+                                          )
+                                        ELSE NULL
+                                    END
                     )
                 ELSE NULL
-            END AS "acometida",
+            END                                                             AS "acometida",
             CASE
-                WHEN e.ruc IS NOT NULL THEN
+                WHEN e.empresa_id IS NOT NULL THEN
                     jsonb_build_object(
                         'company_id', e.empresa_id,
                         'commercial_name', e.nombre_comercial,
@@ -1911,7 +1915,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                         'emails', ccc.correos
                     )
                 ELSE NULL
-            END AS "company",
+            END                                                             AS "company",
 
             -- Person Data (if applicable)
             CASE
@@ -1932,25 +1936,34 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                         'emails', ccc.correos
                     )
                 ELSE NULL
-            END AS "person",
-            public.ST_AsText(ot.geom_punto)                                AS coordenadas_punto,
-            public.ST_AsText(ot.geom_trazado)                              AS coordenadas_trazado,
-            public.ST_AsText(ot.geom_area)                                 AS coordenadas_area,
-            public.ST_Y(ot.geom_punto)                                     AS latitud,
-            public.ST_X(ot.geom_punto)                                     AS longitud,
+            END                                                             AS "person",
+            public.ST_AsText(ot.geom_punto)                                 AS coordenadas_punto,
+            public.ST_AsText(ot.geom_trazado)                               AS coordenadas_trazado,
+            public.ST_AsText(ot.geom_area)                                  AS coordenadas_area,
+            public.ST_Y(ot.geom_punto)                                      AS latitud,
+            public.ST_X(ot.geom_punto)                                      AS longitud,
 
             -- ── Descripción y Metadata ────────────────────────────────────────────────
             ot.descripcion,
+            ot.descripcion_finalizacion,
             ot.metadata,
 
             -- ── Métricas de tiempo ────────────────────────────────────────────────────
             ot.fecha_creacion,
+            LPAD(EXTRACT(DAY FROM ot.fecha_creacion)::TEXT, 2, '0') || ' de ' ||
+            CASE EXTRACT(MONTH FROM ot.fecha_creacion)
+                WHEN 1  THEN 'enero'      WHEN 2  THEN 'febrero'   WHEN 3  THEN 'marzo'
+                WHEN 4  THEN 'abril'      WHEN 5  THEN 'mayo'      WHEN 6  THEN 'junio'
+                WHEN 7  THEN 'julio'      WHEN 8  THEN 'agosto'    WHEN 9  THEN 'septiembre'
+                WHEN 10 THEN 'octubre'    WHEN 11 THEN 'noviembre' WHEN 12 THEN 'diciembre'
+            END || ', ' || EXTRACT(YEAR FROM ot.fecha_creacion)::TEXT       AS fecha_creacion_es,
             ot.fecha_asignacion,
             ot.fecha_inicio_campo,
             ot.fecha_completada,
             ot.created_at,
             ot.updated_at,
-            EXTRACT(DAY FROM (NOW() - ot.fecha_creacion))::INT              AS dias_en_proceso,
+            EXTRACT(DAY FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion))::INT
+                                                                            AS dias_en_proceso,
             (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600)
                 ::NUMERIC(10,2)                                             AS horas_totales_proceso,
             (EXTRACT(EPOCH FROM (ot.fecha_asignacion - ot.fecha_creacion)) / 3600)
@@ -1966,8 +1979,18 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                     THEN (ot.fecha_completada <= ot.fecha_creacion + (pot.sla_horas || ' hours')::INTERVAL)
                 ELSE (NOW() <= ot.fecha_creacion + (pot.sla_horas || ' hours')::INTERVAL)
             END                                                             AS cumple_sla,
-            (pot.sla_horas - (EXTRACT(EPOCH FROM (NOW() - ot.fecha_creacion)) / 3600))
+            CASE
+                WHEN (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600) > pot.sla_horas
+                    THEN TRUE
+                ELSE FALSE
+            END                                                             AS sla_vencido,
+            (pot.sla_horas - (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600))
                 ::NUMERIC(10,2)                                             AS horas_restantes_sla,
+
+            -- ── Último movimiento ─────────────────────────────────────────────────────
+            ult_h.fecha_cambio                                              AS ultimo_movimiento,
+            ult_h.descripcion_cambio                                        AS ultimo_comentario,
+            ult_h.estado_nuevo                                              AS ultimo_estado_codigo,
 
             -- ── Asignación operativa ──────────────────────────────────────────────────
             CASE
@@ -1975,88 +1998,128 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 ELSE 'SIN_ASIGNAR'
             END                                                             AS tipo_asignacion,
 
-
             -- Inspector / técnico individual asignado
+            ot.usuario_asignado                                             AS id_usuario_asignado,
             ua.username                                                     AS inspector_username,
-            CONCAT(emp_asig.nombres, ' ', emp_asig.apellidos)               AS inspector_nombre,
+            NULLIF(TRIM(CONCAT(emp_asig.nombres, ' ', emp_asig.apellidos)), '')
+                                                                            AS inspector_nombre,
 
             -- Responsable de asignación administrativa
             ot.usuario_asignacion                                           AS id_usuario_asignacion,
-            CONCAT(emp_asig_adm.nombres, ' ', emp_asig_adm.apellidos)       AS nombre_asignador,
+            u_asig_adm.username                                             AS asignador_username,
+            NULLIF(TRIM(CONCAT(emp_asig_adm.nombres, ' ', emp_asig_adm.apellidos)), '')
+                                                                            AS nombre_asignador,
 
             -- Responsable de cierre
             ot.usuario_completacion                                         AS id_usuario_completacion,
-            CONCAT(emp_cierre.nombres, ' ', emp_cierre.apellidos)           AS nombre_completador,
+            u_cierre.username                                               AS completador_username,
+            NULLIF(TRIM(CONCAT(emp_cierre.nombres, ' ', emp_cierre.apellidos)), '')
+                                                                            AS nombre_completador,
 
             -- Creador de la orden
             ot.created_by                                                   AS id_usuario_creador,
             uc.username                                                     AS creador_username,
-            CONCAT(emp_crea.nombres, ' ', emp_crea.apellidos)               AS creador_nombre,
+            NULLIF(TRIM(CONCAT(emp_crea.nombres, ' ', emp_crea.apellidos)), '')
+                                                                            AS creador_nombre,
 
             -- ── Cliente vinculado ─────────────────────────────────────────────────────
             ot.id_cliente,
 
-            -- ── Personal asignado directamente a la OT ──────────────────────────────────
+            -- ── Personal asignado directamente a la OT ────────────────────────────────
             COALESCE(
-                jsonb_agg(DISTINCT jsonb_build_object(
-                    'id_asignacion',     ato.id_asignacion,
-                    'id_trabajador',     ato.id_trabajador,
-                    'nombre_trabajador', CONCAT(emp_ato.nombres, ' ', emp_ato.apellidos),
-                    'rol',               rt_ato.nombre,
-                    'es_responsable',    ato.es_responsable,
-                    'fecha_asignacion',  ato.fecha_asignacion
-                )) FILTER (WHERE ato.id_asignacion IS NOT NULL),
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'id_asignacion',     ato.id_asignacion,
+                        'id_trabajador',     ato.id_trabajador,
+                        'username',          u_ato.username,
+                        'nombre_trabajador', NULLIF(TRIM(CONCAT(emp_ato.nombres, ' ', emp_ato.apellidos)), ''),
+                        'id_rol',            ato.id_rol,
+                        'rol',               rt_ato.nombre,
+                        'es_responsable',    ato.es_responsable,
+                        'fecha_asignacion',  ato.fecha_asignacion
+                    ) ORDER BY ato.es_responsable DESC, ato.fecha_asignacion ASC
+                )
+                FROM work_orders.asignacion_trabajador_orden ato
+                LEFT JOIN public.usuarios            u_ato   ON u_ato.usuario_id   = ato.id_trabajador
+                LEFT JOIN public.empleados           emp_ato ON emp_ato.usuario_id = ato.id_trabajador
+                LEFT JOIN work_orders.rol_trabajador rt_ato  ON rt_ato.id_rol      = ato.id_rol
+                WHERE ato.id_orden_trabajo = ot.id_orden_trabajo
+                  AND ato.is_deleted       = FALSE),
                 '[]'::jsonb
             )                                                               AS personal_asignado,
 
             -- ── Materiales utilizados agrupados como JSON array ───────────────────────
             COALESCE(
-                jsonb_agg(DISTINCT jsonb_build_object(
-                    'id_detalle',       dotm.id_detalle_material,
-                    'id_material',      dotm.id_material,
-                    'cantidad',         dotm.cantidad,
-                    'costo_unitario',   dotm.costo_unitario,
-                    'codigo_material',  dotm.codigo,
-                    'nombre_material',  dotm.nombre,
-                    'subtotal',         dotm.subtotal
-                )) FILTER (WHERE dotm.id_detalle_material IS NOT NULL),
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'id_detalle',       dotm.id_detalle_material,
+                        'id_material',      dotm.id_material,
+                        'cantidad',         dotm.cantidad,
+                        'costo_unitario',   dotm.costo_unitario,
+                        'codigo_material',  dotm.codigo,
+                        'nombre_material',  dotm.nombre,
+                        'subtotal',         dotm.subtotal
+                    ) ORDER BY dotm.created_at ASC
+                )
+                FROM work_orders.detalle_orden_trabajo_material dotm
+                WHERE dotm.id_orden_trabajo = ot.id_orden_trabajo
+                  AND dotm.is_deleted       = FALSE),
                 '[]'::jsonb
             )                                                               AS materiales,
 
             -- ── Adjuntos / Evidencias fotográficas agrupados como JSON array ──────────
             COALESCE(
-                jsonb_agg(DISTINCT jsonb_build_object(
-                    'id_adjunto',       aot.id_adjunto,
-                    'nombre_archivo',   aot.nombre_archivo,
-                    'url',              aot.url_archivo,
-                    'tipo_adjunto',     aot.tipo_adjunto,
-                    'evidence_step',     aot.codigo_etapa_evidencia,
-                    'mime_type',        aot.mime_type,
-                    'fecha_carga',      aot.created_at
-                )) FILTER (WHERE aot.id_adjunto IS NOT NULL),
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'id_adjunto',       aot.id_adjunto,
+                        'nombre_archivo',   aot.nombre_archivo,
+                        'url',              aot.url_archivo,
+                        'tipo_adjunto',     aot.tipo_adjunto,
+                        'evidence_step',    aot.codigo_etapa_evidencia,
+                        'mime_type',        aot.mime_type,
+                        'fecha_carga',      aot.created_at
+                    ) ORDER BY aot.created_at ASC
+                )
+                FROM work_orders.adjuntos_orden_trabajo aot
+                WHERE aot.id_orden_trabajo = ot.id_orden_trabajo
+                  AND aot.is_deleted       = FALSE),
                 '[]'::jsonb
             )                                                               AS adjuntos,
 
             -- ── Observaciones / Bitácora de campo agrupadas como JSON array ───────────
             COALESCE(
-                jsonb_agg(DISTINCT jsonb_build_object(
-                    'id_observacion',   oot.id_observacion,
-                    'texto',            oot.texto,
-                    'fecha',            oot.created_at,
-                    'autor_id',         oot.created_by
-                )) FILTER (WHERE oot.id_observacion IS NOT NULL),
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'id_observacion',   oot.id_observacion,
+                        'texto',            oot.texto,
+                        'fecha',            oot.created_at,
+                        'autor_id',         oot.created_by,
+                        'autor_username',   u_oot.username,
+                        'autor_nombre',     NULLIF(TRIM(CONCAT(emp_oot.nombres, ' ', emp_oot.apellidos)), '')
+                    ) ORDER BY oot.created_at ASC
+                )
+                FROM work_orders.observaciones_orden_trabajo oot
+                LEFT JOIN public.usuarios  u_oot   ON u_oot.usuario_id   = oot.created_by
+                LEFT JOIN public.empleados emp_oot ON emp_oot.usuario_id = oot.created_by
+                WHERE oot.id_orden_trabajo = ot.id_orden_trabajo
+                  AND oot.is_deleted       = FALSE),
                 '[]'::jsonb
             )                                                               AS observaciones,
 
-            -- ── Costos adicionales agrupados como JSON array ───────────────────────────
+            -- ── Costos adicionales agrupados como JSON array ──────────────────────────
             COALESCE(
-                jsonb_agg(DISTINCT jsonb_build_object(
-                    'id_costo',         cao.id_costo_adicional,
-                    'concepto',         cao.concepto,
-                    'cantidad',         cao.cantidad,
-                    'costo_unitario',   cao.costo_unitario,
-                    'total',            cao.total
-                )) FILTER (WHERE cao.id_costo_adicional IS NOT NULL),
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'id_costo',         cao.id_costo_adicional,
+                        'concepto',         cao.concepto,
+                        'cantidad',         cao.cantidad,
+                        'costo_unitario',   cao.costo_unitario,
+                        'total',            cao.total
+                    ) ORDER BY cao.created_at ASC
+                )
+                FROM work_orders.costo_adicional_orden cao
+                WHERE cao.id_orden_trabajo = ot.id_orden_trabajo
+                  AND cao.is_deleted       = FALSE),
                 '[]'::jsonb
             )                                                               AS costos_adicionales,
 
@@ -2068,22 +2131,66 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
             (
                 (SELECT COALESCE(SUM(m.subtotal), 0) FROM work_orders.detalle_orden_trabajo_material m WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE) +
                 (SELECT COALESCE(SUM(c.total), 0) FROM work_orders.costo_adicional_orden c WHERE c.id_orden_trabajo = ot.id_orden_trabajo AND c.is_deleted = FALSE)
-            )::NUMERIC(12,2)                                               AS costo_total_orden,
+            )::NUMERIC(12,2)                                                AS costo_total_orden,
 
-            -- ── Checklist / Inspección  ───────────────────────────────────
+            -- ── Checklist / Inspección de Preparación ─────────────────────────────────
             ic.id_inspeccion,
             ic.pasa_revision                                                AS checklist_aprobado,
             ic.observaciones                                                AS observaciones_checklist,
+            (SELECT COUNT(*) FROM work_orders.inspeccion_preparacion ip
+             WHERE ip.id_orden_trabajo = ot.id_orden_trabajo
+               AND ip.pasa_revision    = FALSE
+            )::INT                                                          AS rechazos_checklist,
+            COALESCE(
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'id_detalle',  ipd.id_detalle,
+                        'codigo_item', ipd.codigo_item,
+                        'nombre_item', cci.nombre,
+                        'cumple',      ipd.cumple,
+                        'observacion', ipd.observacion,
+                        'fecha',       ipd.created_at
+                    ) ORDER BY ipd.created_at ASC
+                )
+                FROM work_orders.inspeccion_preparacion_detalle ipd
+                LEFT JOIN work_orders.cat_checklist_item cci ON cci.codigo = ipd.codigo_item
+                WHERE ipd.id_inspeccion = ic.id_inspeccion
+                  AND ipd.is_deleted    = FALSE),
+                '[]'::jsonb
+            )                                                               AS inspeccion_detalles,
 
             -- ── Control de Calidad ────────────────────────────────────────────────────
             cc.id_control,
             cc.trabajo_aprobado                                             AS calidad_aprobada,
             cc.comentarios                                                  AS comentarios_calidad,
+            (SELECT COUNT(*) FROM work_orders.control_calidad cq
+             WHERE cq.id_orden_trabajo = ot.id_orden_trabajo
+               AND cq.trabajo_aprobado = FALSE
+               AND cq.is_deleted       = FALSE
+            )::INT                                                          AS rechazos_calidad,
+            COALESCE(
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'id_detalle',  ccd.id_detalle,
+                        'codigo_item', ccd.codigo_item,
+                        'nombre_item', cic.nombre,
+                        'cumple',      ccd.cumple,
+                        'observacion', ccd.observacion,
+                        'fecha',       ccd.created_at
+                    ) ORDER BY ccd.created_at ASC
+                )
+                FROM work_orders.control_calidad_detalle ccd
+                LEFT JOIN work_orders.cat_item_calidad cic ON cic.codigo = ccd.codigo_item
+                WHERE ccd.id_control = cc.id_control
+                  AND ccd.is_deleted = FALSE),
+                '[]'::jsonb
+            )                                                               AS calidad_detalles,
 
             -- ── Encuesta de Satisfacción ──────────────────────────────────────────────
             es.id_encuesta,
             es.calificacion                                                 AS calificacion_satisfaccion,
             es.comentarios                                                  AS comentarios_satisfaccion,
+            (es.id_encuesta IS NOT NULL)                                    AS encuesta_completada,
 
             -- ── Corte de Servicio vinculado ───────────────────────────────────────────
             cs.id_corte,
@@ -2091,93 +2198,127 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
             cs.sector_afectado,
             cs.fecha_inicio                                                 AS corte_fecha_inicio,
             cs.fecha_fin_estimada                                           AS corte_fecha_fin_estimada,
-            cs.fecha_restablecido                                           AS corte_fecha_restablecimiento,
+            cs.fecha_restablecido                                           AS corte_fecha_restablecido,
             cs.notificacion_enviada                                         AS corte_notificado,
 
             -- ── Orden padre (jerarquía) ───────────────────────────────────────────────
             ot.id_orden_padre,
-            ot_padre.codigo_orden                                           AS codigo_orden_padre
+            ot_padre.codigo_orden                                           AS codigo_orden_padre,
+
+            -- ── Timeline completo (JSON ordenado cronológicamente) ────────────────────
+            COALESCE(
+                (SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'estado',          h.estado_nuevo,
+                        'estadoLabel',     h2.nombre,
+                        'estadoAnterior',  h.estado_anterior,
+                        'fecha',           h.fecha_cambio,
+                        'comentario',      h.descripcion_cambio,
+                        'usuario_id',      h.id_usuario,
+                        'usuarioUsername', u_h.username,
+                        'usuarioNombre',   NULLIF(TRIM(CONCAT(emp_h.nombres, ' ', emp_h.apellidos)), '')
+                    ) ORDER BY h.fecha_cambio ASC, h.id_historial ASC
+                )
+                FROM work_orders.historial_estado_orden_trabajo h
+                JOIN work_orders.cat_estado_orden h2 ON h2.codigo = h.estado_nuevo
+                LEFT JOIN public.usuarios  u_h   ON u_h.usuario_id   = h.id_usuario
+                LEFT JOIN public.empleados emp_h ON emp_h.usuario_id = h.id_usuario
+                WHERE h.id_orden_trabajo = ot.id_orden_trabajo),
+                '[]'::jsonb
+            )                                                               AS historial
 
         FROM work_orders.orden_trabajo                  ot
 
         -- Catálogos
-        JOIN  work_orders.cat_estado_orden              ceo  ON ceo.codigo        = ot.estado
-        JOIN  work_orders.cat_origen_orden              coo  ON coo.codigo        = ot.origen
-        JOIN  work_orders.tipo_trabajo                  tt   ON tt.id_tipo_trabajo = ot.id_tipo_trabajo
+        JOIN  work_orders.cat_estado_orden              ceo  ON ceo.codigo          = ot.estado
+        JOIN  work_orders.cat_origen_orden              coo  ON coo.codigo          = ot.origen
+        JOIN  work_orders.tipo_trabajo                  tt   ON tt.id_tipo_trabajo  = ot.id_tipo_trabajo
         JOIN  work_orders.departamento_trabajo          dep  ON dep.id_departamento = tt.id_departamento
-        JOIN  work_orders.prioridad_orden_trabajo       pot  ON pot.id_prioridad   = ot.id_prioridad
-
-        -- Personal asignado directamente a la OT
-        LEFT JOIN work_orders.asignacion_trabajador_orden ato
-              ON ato.id_orden_trabajo = ot.id_orden_trabajo
-              AND ato.is_deleted       = FALSE
-        LEFT JOIN public.usuarios                       u_ato   ON u_ato.usuario_id     = ato.id_trabajador
-        LEFT JOIN public.empleados                      emp_ato ON emp_ato.usuario_id   = ato.id_trabajador
-        LEFT JOIN work_orders.rol_trabajador            rt_ato  ON rt_ato.id_rol        = ato.id_rol
+        JOIN  work_orders.prioridad_orden_trabajo       pot  ON pot.id_prioridad    = ot.id_prioridad
 
         -- Inspector / técnico individual
         LEFT JOIN public.usuarios                       ua      ON ua.usuario_id        = ot.usuario_asignado
         LEFT JOIN public.empleados                      emp_asig ON emp_asig.usuario_id = ot.usuario_asignado
 
         -- Responsable de asignación administrativa
-        LEFT JOIN public.usuarios                       u_asig_adm   ON u_asig_adm.usuario_id  = ot.usuario_asignacion
+        LEFT JOIN public.usuarios                       u_asig_adm   ON u_asig_adm.usuario_id   = ot.usuario_asignacion
         LEFT JOIN public.empleados                      emp_asig_adm ON emp_asig_adm.usuario_id = ot.usuario_asignacion
 
         -- Responsable de cierre
-        LEFT JOIN public.usuarios                       u_cierre  ON u_cierre.usuario_id  = ot.usuario_completacion
+        LEFT JOIN public.usuarios                       u_cierre   ON u_cierre.usuario_id   = ot.usuario_completacion
         LEFT JOIN public.empleados                      emp_cierre ON emp_cierre.usuario_id = ot.usuario_completacion
 
         -- Creador de la orden
-        LEFT JOIN public.usuarios                       uc       ON uc.usuario_id     = ot.created_by
+        LEFT JOIN public.usuarios                       uc       ON uc.usuario_id       = ot.created_by
         LEFT JOIN public.empleados                      emp_crea ON emp_crea.usuario_id = ot.created_by
 
-        -- Detalles operativos
-        LEFT JOIN work_orders.detalle_orden_trabajo_material dotm
-              ON dotm.id_orden_trabajo = ot.id_orden_trabajo
-              AND dotm.is_deleted       = FALSE
-        LEFT JOIN work_orders.adjuntos_orden_trabajo    aot
-              ON aot.id_orden_trabajo  = ot.id_orden_trabajo
-              AND aot.is_deleted        = FALSE
-        LEFT JOIN work_orders.observaciones_orden_trabajo oot
-              ON oot.id_orden_trabajo  = ot.id_orden_trabajo
-              AND oot.is_deleted        = FALSE
-        LEFT JOIN work_orders.costo_adicional_orden     cao
-              ON cao.id_orden_trabajo  = ot.id_orden_trabajo
-              AND cao.is_deleted        = FALSE
+        -- Último movimiento del historial
+        LEFT JOIN LATERAL (
+            SELECT h.fecha_cambio, h.descripcion_cambio, h.estado_nuevo
+            FROM work_orders.historial_estado_orden_trabajo h
+            WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+            ORDER BY h.fecha_cambio DESC, h.id_historial DESC
+            LIMIT 1
+        ) ult_h ON TRUE
 
-        -- Control de calidad e inspección (tabla renombrada a inspeccion_preparacion)
-        LEFT JOIN work_orders.inspeccion_preparacion    ic
-              ON ic.id_orden_trabajo   = ot.id_orden_trabajo
-              AND ic.is_deleted         = FALSE
-        LEFT JOIN work_orders.control_calidad           cc
-              ON cc.id_orden_trabajo   = ot.id_orden_trabajo
-              AND cc.is_deleted         = FALSE
+        -- Última inspección de preparación vigente
+        LEFT JOIN LATERAL (
+            SELECT ip.id_inspeccion, ip.pasa_revision, ip.observaciones
+            FROM work_orders.inspeccion_preparacion ip
+            WHERE ip.id_orden_trabajo = ot.id_orden_trabajo
+              AND ip.is_deleted       = FALSE
+            ORDER BY ip.created_at DESC
+            LIMIT 1
+        ) ic ON TRUE
 
-        -- Encuesta de satisfacción
+        -- Último control de calidad vigente
+        LEFT JOIN LATERAL (
+            SELECT q.id_control, q.trabajo_aprobado, q.comentarios
+            FROM work_orders.control_calidad q
+            WHERE q.id_orden_trabajo = ot.id_orden_trabajo
+              AND q.is_deleted       = FALSE
+            ORDER BY q.created_at DESC
+            LIMIT 1
+        ) cc ON TRUE
+
+        -- Encuesta de satisfacción (1:1 por orden)
         LEFT JOIN work_orders.encuesta_satisfaccion     es
               ON es.id_orden_trabajo   = ot.id_orden_trabajo
               AND es.is_deleted         = FALSE
 
-        -- Corte de servicio
-        LEFT JOIN work_orders.corte_servicio            cs
-              ON cs.id_orden_trabajo   = ot.id_orden_trabajo
-              AND cs.is_deleted         = FALSE
+        -- Último corte de servicio vinculado
+        LEFT JOIN LATERAL (
+            SELECT s.id_corte, s.tipo_corte, s.sector_afectado,
+                   s.fecha_inicio, s.fecha_fin_estimada, s.fecha_restablecido,
+                   s.notificacion_enviada
+            FROM work_orders.corte_servicio s
+            WHERE s.id_orden_trabajo = ot.id_orden_trabajo
+              AND s.is_deleted       = FALSE
+            ORDER BY s.created_at DESC
+            LIMIT 1
+        ) cs ON TRUE
 
         -- Orden padre
         LEFT JOIN work_orders.orden_trabajo             ot_padre
               ON ot_padre.id_orden_trabajo = ot.id_orden_padre
 
-        -- Person
-        INNER JOIN cliente c           ON c.cliente_id = ot.id_cliente
-        LEFT JOIN ciudadano ci         ON ci.ciudadano_id = c.cliente_id
-        LEFT JOIN empresa e            ON e.ruc = c.cliente_id
-        LEFT JOIN cliente_contacto ccc  ON ccc.cliente_id = c.cliente_id
-        LEFT JOIN public.acometida a on OT.clave_catastral = a.acometida_id
-        LEFT JOIN public.tarifa   t  ON t.tarifa_id         = a.tarifa_id
-        LEFT JOIN public.categoria cat ON cat.categoria_id      = t.categoria_id
+        -- Cliente y acometida
+        LEFT JOIN public.cliente                        c    ON c.cliente_id     = ot.id_cliente
+        LEFT JOIN public.ciudadano                      ci   ON ci.ciudadano_id  = c.cliente_id
+        LEFT JOIN LATERAL (
+            SELECT emp.*
+            FROM public.empresa emp
+            WHERE emp.cliente_id = c.cliente_id
+               OR emp.ruc        = c.cliente_id
+            LIMIT 1
+        ) e ON c.cliente_id IS NOT NULL
+        LEFT JOIN public.cliente_contacto               ccc  ON ccc.cliente_id   = c.cliente_id
+        LEFT JOIN public.acometida                      a    ON ot.clave_catastral = a.acometida_id
+        LEFT JOIN public.tarifa                         t    ON t.tarifa_id      = a.tarifa_id
+        LEFT JOIN public.categoria                      cat  ON cat.categoria_id = t.categoria_id
 
         WHERE (
-          ot.codigo_orden        = $1
+          ot.codigo_orden = $1
         )
           AND ot.is_deleted = FALSE
           AND (
@@ -2189,27 +2330,7 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
                 AND ato.id_trabajador::text = $2::text
                 AND ato.is_deleted = FALSE
             )
-          )
-
-        GROUP BY
-            ot.id_orden_trabajo,
-            ceo.nombre,
-            coo.nombre,
-            tt.nombre,   tt.descripcion,
-            dep.nombre,
-            pot.nivel,   pot.sla_horas,
-            ua.username,
-            emp_asig.nombres,    emp_asig.apellidos,
-            emp_asig_adm.nombres, emp_asig_adm.apellidos,
-            emp_cierre.nombres,  emp_cierre.apellidos,
-            uc.username,
-            emp_crea.nombres,    emp_crea.apellidos,
-            ic.id_inspeccion,    ic.pasa_revision,    ic.observaciones,
-            cc.id_control,       cc.trabajo_aprobado, cc.comentarios,
-            es.id_encuesta,      es.calificacion,     es.comentarios,
-            cs.id_corte,         cs.tipo_corte,       cs.sector_afectado,
-            cs.fecha_inicio,     cs.fecha_fin_estimada, cs.fecha_restablecido, cs.notificacion_enviada,
-            ot_padre.codigo_orden, person, company, acometida;
+          );
       `;
     const result =
       await this.databaseService.query<OrdenTrabajoDetalleSqlResult>(query, [
@@ -2240,18 +2361,33 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           ot.id_orden_trabajo,
           ot.codigo_orden,
           ot.numero_secuencial,
+          ot.version,
           ot.origen,
+          coo.nombre                                                      AS origen_label,
           ot.id_entidad_origen,
+          ot.codigo_entidad_origen,
 
           -- ── Clasificación ─────────────────────────────────────────────────────────
+          ot.id_tipo_trabajo,
           tt.nombre                                                       AS tipo_trabajo,
+          tt.descripcion                                                  AS tipo_trabajo_descripcion,
+          dep.id_departamento,
           dep.nombre                                                      AS departamento,
+          ot.id_prioridad,
           pot.nivel                                                       AS prioridad,
           pot.sla_horas,
 
           -- ── Ubicación ─────────────────────────────────────────────────────────────
           ot.direccion,
+          ot.ubicacion_detalles,
           ot.clave_catastral,
+          public.ST_Y(ot.geom_punto)                                      AS latitud,
+          public.ST_X(ot.geom_punto)                                      AS longitud,
+
+          -- ── Descripción y Metadata ────────────────────────────────────────────────
+          ot.descripcion,
+          ot.descripcion_finalizacion,
+          ot.metadata,
 
           -- ── Fecha creación en español ─────────────────────────────────────────────
           LPAD(EXTRACT(DAY  FROM ot.fecha_creacion)::TEXT, 2, '0') || ' de ' ||
@@ -2259,23 +2395,34 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
               WHEN 1  THEN 'enero'      WHEN 2  THEN 'febrero'   WHEN 3  THEN 'marzo'
               WHEN 4  THEN 'abril'      WHEN 5  THEN 'mayo'      WHEN 6  THEN 'junio'
               WHEN 7  THEN 'julio'      WHEN 8  THEN 'agosto'    WHEN 9  THEN 'septiembre'
-              WHEN 10 THEN 'octubre'    WHEN 11 THEN 'noviembre'  WHEN 12 THEN 'diciembre'
+              WHEN 10 THEN 'octubre'    WHEN 11 THEN 'noviembre' WHEN 12 THEN 'diciembre'
           END || ', ' || EXTRACT(YEAR FROM ot.fecha_creacion)::TEXT       AS fecha_creacion_es,
 
           -- ── Estado actual ─────────────────────────────────────────────────────────
           ot.estado                                                       AS estado_codigo,
           ceo.nombre                                                      AS estado_actual_label,
+          ceo.descripcion                                                 AS estado_descripcion,
 
           -- ── SLA ───────────────────────────────────────────────────────────────────
           ot.escala_supervisor,
           ot.motivo_escalamiento,
-          EXTRACT(DAY FROM (NOW() - ot.fecha_creacion))::INT              AS dias_en_proceso,
+          EXTRACT(DAY FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion))::INT
+                                                                          AS dias_en_proceso,
           (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600)
               ::NUMERIC(10,2)                                             AS horas_totales_proceso,
-          (pot.sla_horas - (EXTRACT(EPOCH FROM (NOW() - ot.fecha_creacion)) / 3600))
+          (EXTRACT(EPOCH FROM (ot.fecha_asignacion - ot.fecha_creacion)) / 3600)
+              ::NUMERIC(10,2)                                             AS horas_hasta_asignacion,
+          (EXTRACT(EPOCH FROM (ot.fecha_completada - ot.fecha_inicio_campo)) / 3600)
+              ::NUMERIC(10,2)                                             AS horas_ejecucion_campo,
+          (pot.sla_horas - (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600))
               ::NUMERIC(10,2)                                             AS horas_restantes_sla,
           CASE
-              WHEN (EXTRACT(EPOCH FROM (NOW() - ot.fecha_creacion)) / 3600) > pot.sla_horas
+              WHEN ot.fecha_completada IS NOT NULL
+                  THEN (ot.fecha_completada <= ot.fecha_creacion + (pot.sla_horas || ' hours')::INTERVAL)
+              ELSE (NOW() <= ot.fecha_creacion + (pot.sla_horas || ' hours')::INTERVAL)
+          END                                                             AS cumple_sla,
+          CASE
+              WHEN (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600) > pot.sla_horas
               THEN TRUE ELSE FALSE
           END                                                             AS sla_vencido,
 
@@ -2288,101 +2435,206 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           ot.updated_at,
 
           -- ── Último movimiento (desde historial) ───────────────────────────────────
-          (SELECT h.fecha_cambio
-          FROM work_orders.historial_estado_orden_trabajo h
-          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
-          ORDER BY h.fecha_cambio DESC LIMIT 1)                         AS ultimo_movimiento,
-          (SELECT h.descripcion_cambio
-          FROM work_orders.historial_estado_orden_trabajo h
-          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
-          ORDER BY h.fecha_cambio DESC LIMIT 1)                         AS ultimo_comentario,
-          (SELECT h.estado_nuevo
-          FROM work_orders.historial_estado_orden_trabajo h
-          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
-          ORDER BY h.fecha_cambio DESC LIMIT 1)                         AS ultimo_estado_codigo,
+          ult_h.fecha_cambio                                              AS ultimo_movimiento,
+          ult_h.descripcion_cambio                                        AS ultimo_comentario,
+          ult_h.estado_nuevo                                              AS ultimo_estado_codigo,
 
           -- ── Conteo de adjuntos ────────────────────────────────────────────────────
           (SELECT COUNT(*) FROM work_orders.adjuntos_orden_trabajo a
-          WHERE a.id_orden_trabajo = ot.id_orden_trabajo AND a.is_deleted = FALSE
+           WHERE a.id_orden_trabajo = ot.id_orden_trabajo AND a.is_deleted = FALSE
           )::INT                                                          AS adjuntos_total,
 
-          -- ── Conteo de materiales ──────────────────────────────────────────────────
+          -- ── Conteo y costos de materiales ─────────────────────────────────────────
           (SELECT COUNT(*) FROM work_orders.detalle_orden_trabajo_material m
-          WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE
+           WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE
           )::INT                                                          AS materiales_total,
           (SELECT COALESCE(SUM(m.subtotal), 0) FROM work_orders.detalle_orden_trabajo_material m
-          WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE
-          )::NUMERIC(12,2)                                               AS costo_total_materiales,
+           WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE
+          )::NUMERIC(12,2)                                                AS costo_total_materiales,
 
-          -- ── Conteo de costos adicionales ──────────────────────────────────────────
+          -- ── Conteo y costos adicionales ───────────────────────────────────────────
+          (SELECT COUNT(*) FROM work_orders.costo_adicional_orden c
+           WHERE c.id_orden_trabajo = ot.id_orden_trabajo AND c.is_deleted = FALSE
+          )::INT                                                          AS costos_adicionales_total,
           (SELECT COALESCE(SUM(c.total), 0) FROM work_orders.costo_adicional_orden c
-          WHERE c.id_orden_trabajo = ot.id_orden_trabajo AND c.is_deleted = FALSE
-          )::NUMERIC(12,2)                                               AS costo_total_adicionales,
+           WHERE c.id_orden_trabajo = ot.id_orden_trabajo AND c.is_deleted = FALSE
+          )::NUMERIC(12,2)                                                AS costo_total_adicionales,
+          (
+              (SELECT COALESCE(SUM(m.subtotal), 0) FROM work_orders.detalle_orden_trabajo_material m
+               WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE) +
+              (SELECT COALESCE(SUM(c.total), 0) FROM work_orders.costo_adicional_orden c
+               WHERE c.id_orden_trabajo = ot.id_orden_trabajo AND c.is_deleted = FALSE)
+          )::NUMERIC(12,2)                                                AS costo_total_orden,
 
           -- ── Observaciones ─────────────────────────────────────────────────────────
           (SELECT COUNT(*) FROM work_orders.observaciones_orden_trabajo o
-          WHERE o.id_orden_trabajo = ot.id_orden_trabajo AND o.is_deleted = FALSE
+           WHERE o.id_orden_trabajo = ot.id_orden_trabajo AND o.is_deleted = FALSE
           )::INT                                                          AS observaciones_total,
 
           -- ── Control de calidad ────────────────────────────────────────────────────
+          cc.id_control,
+          cc.trabajo_aprobado                                             AS calidad_aprobada,
+          cc.comentarios                                                  AS comentarios_calidad,
           (SELECT COUNT(*) FROM work_orders.control_calidad cq
-          WHERE cq.id_orden_trabajo = ot.id_orden_trabajo
-            AND cq.trabajo_aprobado = FALSE AND cq.is_deleted = FALSE
+           WHERE cq.id_orden_trabajo = ot.id_orden_trabajo
+             AND cq.trabajo_aprobado = FALSE AND cq.is_deleted = FALSE
           )::INT                                                          AS rechazos_calidad,
 
           -- ── Inspección de preparación ─────────────────────────────────────────────
+          ic.id_inspeccion,
+          ic.pasa_revision                                                AS checklist_aprobado,
+          ic.observaciones                                                AS observaciones_checklist,
           (SELECT COUNT(*) FROM work_orders.inspeccion_preparacion ip
-          WHERE ip.id_orden_trabajo = ot.id_orden_trabajo
-            AND ip.pasa_revision    = FALSE AND ip.is_deleted = FALSE
+           WHERE ip.id_orden_trabajo = ot.id_orden_trabajo
+             AND ip.pasa_revision    = FALSE
           )::INT                                                          AS rechazos_checklist,
 
-          -- ── Asignación ────────────────────────────────────────────────────────────
+          -- ── Asignación y trazabilidad de usuarios ─────────────────────────────────
           CASE
-              WHEN ot.usuario_asignado  IS NOT NULL THEN 'INDIVIDUAL'
+              WHEN ot.usuario_asignado IS NOT NULL THEN 'INDIVIDUAL'
               ELSE 'SIN_ASIGNAR'
           END                                                             AS tipo_asignacion,
+          ot.usuario_asignado                                             AS id_usuario_asignado,
           ua.username                                                     AS asignado_username,
-          CONCAT(emp_asig.nombres, ' ', emp_asig.apellidos)               AS asignado_nombre,
+          NULLIF(TRIM(CONCAT(emp_asig.nombres, ' ', emp_asig.apellidos)), '')
+                                                                          AS asignado_nombre,
+          ot.usuario_asignacion                                           AS id_usuario_asignacion,
+          NULLIF(TRIM(CONCAT(emp_asig_adm.nombres, ' ', emp_asig_adm.apellidos)), '')
+                                                                          AS nombre_asignador,
+          ot.usuario_completacion                                         AS id_usuario_completacion,
+          u_cierre.username                                               AS completador_username,
+          NULLIF(TRIM(CONCAT(emp_cierre.nombres, ' ', emp_cierre.apellidos)), '')
+                                                                          AS nombre_completador,
+          ot.created_by                                                   AS id_usuario_creador,
+          uc.username                                                     AS creador_username,
+          NULLIF(TRIM(CONCAT(emp_crea.nombres, ' ', emp_crea.apellidos)), '')
+                                                                          AS creador_nombre,
+          (SELECT COUNT(*) FROM work_orders.asignacion_trabajador_orden ato
+           WHERE ato.id_orden_trabajo = ot.id_orden_trabajo AND ato.is_deleted = FALSE
+          )::INT                                                          AS personal_asignado_total,
+          COALESCE(
+              (SELECT jsonb_agg(
+                  jsonb_build_object(
+                      'id_asignacion',     ato.id_asignacion,
+                      'id_trabajador',     ato.id_trabajador,
+                      'username',          u_ato.username,
+                      'nombre_trabajador', NULLIF(TRIM(CONCAT(emp_ato.nombres, ' ', emp_ato.apellidos)), ''),
+                      'id_rol',            ato.id_rol,
+                      'rol',               rt_ato.nombre,
+                      'es_responsable',    ato.es_responsable,
+                      'fecha_asignacion',  ato.fecha_asignacion
+                  ) ORDER BY ato.es_responsable DESC, ato.fecha_asignacion ASC
+              )
+              FROM work_orders.asignacion_trabajador_orden ato
+              LEFT JOIN public.usuarios            u_ato   ON u_ato.usuario_id   = ato.id_trabajador
+              LEFT JOIN public.empleados           emp_ato ON emp_ato.usuario_id = ato.id_trabajador
+              LEFT JOIN work_orders.rol_trabajador rt_ato  ON rt_ato.id_rol      = ato.id_rol
+              WHERE ato.id_orden_trabajo = ot.id_orden_trabajo
+                AND ato.is_deleted       = FALSE),
+              '[]'::jsonb
+          )                                                               AS personal_asignado,
 
           -- ── Encuesta de satisfacción ──────────────────────────────────────────────
+          es.id_encuesta,
           es.calificacion                                                 AS calificacion_satisfaccion,
+          es.comentarios                                                  AS comentarios_satisfaccion,
+          (es.id_encuesta IS NOT NULL)                                    AS encuesta_completada,
+
+          -- ── Corte de servicio vinculado ───────────────────────────────────────────
+          cs.id_corte,
+          cs.tipo_corte,
+          cs.sector_afectado,
+          cs.fecha_inicio                                                 AS corte_fecha_inicio,
+          cs.fecha_fin_estimada                                           AS corte_fecha_fin_estimada,
+          cs.fecha_restablecido                                           AS corte_fecha_restablecido,
+          cs.notificacion_enviada                                         AS corte_notificado,
+
+          -- ── Orden padre (jerarquía) ───────────────────────────────────────────────
+          ot.id_orden_padre,
+          ot_padre.codigo_orden                                           AS codigo_orden_padre,
 
           -- ── Cliente ───────────────────────────────────────────────────────────────
           ot.id_cliente,
 
           -- ── Timeline completo (JSON ordenado cronológicamente) ────────────────────
-          (SELECT jsonb_agg(
-              jsonb_build_object(
-                  'estado',          h.estado_nuevo,
-                  'estadoLabel',     h2.nombre,
-                  'estadoAnterior',  h.estado_anterior,
-                  'fecha',           h.fecha_cambio,
-                  'comentario',      h.descripcion_cambio,
-                  'usuario_id',      h.id_usuario
-              ) ORDER BY h.fecha_cambio
-          )
-          FROM work_orders.historial_estado_orden_trabajo h
-          JOIN work_orders.cat_estado_orden h2 ON h2.codigo = h.estado_nuevo
-          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+          COALESCE(
+              (SELECT jsonb_agg(
+                  jsonb_build_object(
+                      'estado',          h.estado_nuevo,
+                      'estadoLabel',     h2.nombre,
+                      'estadoAnterior',  h.estado_anterior,
+                      'fecha',           h.fecha_cambio,
+                      'comentario',      h.descripcion_cambio,
+                      'usuario_id',      h.id_usuario,
+                      'usuarioUsername', u_h.username,
+                      'usuarioNombre',   NULLIF(TRIM(CONCAT(emp_h.nombres, ' ', emp_h.apellidos)), '')
+                  ) ORDER BY h.fecha_cambio ASC, h.id_historial ASC
+              )
+              FROM work_orders.historial_estado_orden_trabajo h
+              JOIN work_orders.cat_estado_orden h2 ON h2.codigo = h.estado_nuevo
+              LEFT JOIN public.usuarios  u_h   ON u_h.usuario_id   = h.id_usuario
+              LEFT JOIN public.empleados emp_h ON emp_h.usuario_id = h.id_usuario
+              WHERE h.id_orden_trabajo = ot.id_orden_trabajo),
+              '[]'::jsonb
           )                                                               AS historial
 
       FROM work_orders.orden_trabajo                  ot
-      JOIN  work_orders.cat_estado_orden              ceo  ON ceo.codigo         = ot.estado
-      JOIN  work_orders.cat_origen_orden              coo  ON coo.codigo         = ot.origen
+      JOIN  work_orders.cat_estado_orden              ceo  ON ceo.codigo          = ot.estado
+      JOIN  work_orders.cat_origen_orden              coo  ON coo.codigo          = ot.origen
       JOIN  work_orders.tipo_trabajo                  tt   ON tt.id_tipo_trabajo  = ot.id_tipo_trabajo
       JOIN  work_orders.departamento_trabajo          dep  ON dep.id_departamento = tt.id_departamento
       JOIN  work_orders.prioridad_orden_trabajo       pot  ON pot.id_prioridad    = ot.id_prioridad
-      -- personal gestionado en asignacion_trabajador_orden
-      LEFT JOIN public.usuarios                       ua   ON ua.usuario_id       = ot.usuario_asignado
-      LEFT JOIN public.empleados                      emp_asig ON emp_asig.usuario_id = ot.usuario_asignado
+      LEFT JOIN public.usuarios                       ua           ON ua.usuario_id           = ot.usuario_asignado
+      LEFT JOIN public.empleados                      emp_asig     ON emp_asig.usuario_id     = ot.usuario_asignado
+      LEFT JOIN public.empleados                      emp_asig_adm ON emp_asig_adm.usuario_id = ot.usuario_asignacion
+      LEFT JOIN public.usuarios                       u_cierre     ON u_cierre.usuario_id     = ot.usuario_completacion
+      LEFT JOIN public.empleados                      emp_cierre   ON emp_cierre.usuario_id   = ot.usuario_completacion
+      LEFT JOIN public.usuarios                       uc           ON uc.usuario_id           = ot.created_by
+      LEFT JOIN public.empleados                      emp_crea     ON emp_crea.usuario_id     = ot.created_by
+      LEFT JOIN LATERAL (
+          SELECT h.fecha_cambio, h.descripcion_cambio, h.estado_nuevo
+          FROM work_orders.historial_estado_orden_trabajo h
+          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+          ORDER BY h.fecha_cambio DESC, h.id_historial DESC
+          LIMIT 1
+      ) ult_h ON TRUE
+      LEFT JOIN LATERAL (
+          SELECT ip.id_inspeccion, ip.pasa_revision, ip.observaciones
+          FROM work_orders.inspeccion_preparacion ip
+          WHERE ip.id_orden_trabajo = ot.id_orden_trabajo
+            AND ip.is_deleted       = FALSE
+          ORDER BY ip.created_at DESC
+          LIMIT 1
+      ) ic ON TRUE
+      LEFT JOIN LATERAL (
+          SELECT q.id_control, q.trabajo_aprobado, q.comentarios
+          FROM work_orders.control_calidad q
+          WHERE q.id_orden_trabajo = ot.id_orden_trabajo
+            AND q.is_deleted       = FALSE
+          ORDER BY q.created_at DESC
+          LIMIT 1
+      ) cc ON TRUE
       LEFT JOIN work_orders.encuesta_satisfaccion     es
             ON es.id_orden_trabajo = ot.id_orden_trabajo
-            AND es.is_deleted       = FALSE
+            AND es.is_deleted      = FALSE
+      LEFT JOIN LATERAL (
+          SELECT s.id_corte, s.tipo_corte, s.sector_afectado,
+                 s.fecha_inicio, s.fecha_fin_estimada, s.fecha_restablecido,
+                 s.notificacion_enviada
+          FROM work_orders.corte_servicio s
+          WHERE s.id_orden_trabajo = ot.id_orden_trabajo
+            AND s.is_deleted       = FALSE
+          ORDER BY s.created_at DESC
+          LIMIT 1
+      ) cs ON TRUE
+      LEFT JOIN work_orders.orden_trabajo             ot_padre
+            ON ot_padre.id_orden_trabajo = ot.id_orden_padre
 
       WHERE (
-          ot.codigo_orden        = $1
-          OR ot.id_cliente = $1
-          OR ot.clave_catastral = $1
+          ot.codigo_orden         = $1
+          OR ot.id_cliente        = $1
+          OR ot.clave_catastral   = $1
+          OR ot.codigo_entidad_origen = $1
       )
         AND ot.is_deleted = FALSE
         AND (
@@ -2434,11 +2686,19 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           sot.tipo_orden,                                                 -- INSPECCION | INSTALACION | etc.
           ot.codigo_orden,                                                -- OT-2026-0000001
           ot.numero_secuencial,
+          ot.origen,
+          coo.nombre                                                      AS origen_label,
+          ot.id_entidad_origen,
+          ot.codigo_entidad_origen,
+          ot.clave_catastral,
+          ot.id_cliente,
 
           -- ── Descripción visible para el cliente ───────────────────────────────────
           tt.nombre                                                       AS tipo_trabajo,
           dep.nombre                                                      AS departamento_ejecutor,
           COALESCE(ot.descripcion, ot.metadata->>'descripcion', '')       AS descripcion,
+          ot.descripcion_finalizacion,
+          ot.metadata,
 
           -- ── Estado actual con etiqueta legible ────────────────────────────────────
           ot.estado                                                       AS estado_codigo,
@@ -2461,18 +2721,32 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           -- ── Prioridad y SLA ───────────────────────────────────────────────────────
           pot.nivel                                                       AS prioridad,
           pot.sla_horas,
+          ot.escala_supervisor,
+          ot.motivo_escalamiento,
           CASE
               WHEN ot.fecha_completada IS NOT NULL
                   THEN (ot.fecha_completada <= ot.fecha_creacion + (pot.sla_horas || ' hours')::INTERVAL)
               ELSE (NOW() <= ot.fecha_creacion + (pot.sla_horas || ' hours')::INTERVAL)
           END                                                             AS cumple_sla,
+          CASE
+              WHEN (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600) > pot.sla_horas
+                  THEN TRUE
+              ELSE FALSE
+          END                                                             AS sla_vencido,
+          (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600)
+              ::NUMERIC(10,2)                                             AS horas_totales_proceso,
+          (pot.sla_horas - (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600))
+              ::NUMERIC(10,2)                                             AS horas_restantes_sla,
 
           -- ── Hitos de tiempo (para mostrar línea de tiempo al cliente) ─────────────
           ot.fecha_creacion,
           ot.fecha_asignacion,
           ot.fecha_inicio_campo,
           ot.fecha_completada,
-          EXTRACT(DAY FROM (NOW() - ot.fecha_creacion))::INT              AS dias_en_proceso,
+          ot.created_at,
+          ot.updated_at,
+          EXTRACT(DAY FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion))::INT
+                                                                          AS dias_en_proceso,
 
           -- Fecha creación en español
           LPAD(EXTRACT(DAY  FROM ot.fecha_creacion)::TEXT, 2, '0') || ' de ' ||
@@ -2480,66 +2754,107 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
               WHEN 1  THEN 'enero'      WHEN 2  THEN 'febrero'   WHEN 3  THEN 'marzo'
               WHEN 4  THEN 'abril'      WHEN 5  THEN 'mayo'      WHEN 6  THEN 'junio'
               WHEN 7  THEN 'julio'      WHEN 8  THEN 'agosto'    WHEN 9  THEN 'septiembre'
-              WHEN 10 THEN 'octubre'    WHEN 11 THEN 'noviembre'  WHEN 12 THEN 'diciembre'
+              WHEN 10 THEN 'octubre'    WHEN 11 THEN 'noviembre' WHEN 12 THEN 'diciembre'
           END || ', ' || EXTRACT(YEAR FROM ot.fecha_creacion)::TEXT       AS fecha_creacion_es,
 
           -- ── Ubicación de la OT ────────────────────────────────────────────────────
           ot.direccion                                                    AS direccion_trabajo,
           ot.ubicacion_detalles,
-          public.ST_Y(ot.geom_punto)                                     AS latitud,
-          public.ST_X(ot.geom_punto)                                     AS longitud,
+          public.ST_Y(ot.geom_punto)                                      AS latitud,
+          public.ST_X(ot.geom_punto)                                      AS longitud,
 
           -- ── Técnico responsable ───────────────────────────────────────────────────
           CASE
               WHEN ot.usuario_asignado IS NOT NULL THEN 'TECNICO_INDIVIDUAL'
               ELSE 'PENDIENTE_ASIGNACION'
           END                                                             AS tipo_asignacion,
-          -- personal directo en asignacion_trabajador_orden
-          -- Técnico individual
+          ot.usuario_asignado                                             AS id_usuario_asignado,
           ua.username                                                     AS tecnico_username,
-          CONCAT(emp_asig.nombres, ' ', emp_asig.apellidos)               AS tecnico_nombre,
+          NULLIF(TRIM(CONCAT(emp_asig.nombres, ' ', emp_asig.apellidos)), '')
+                                                                          AS tecnico_nombre,
+          ot.usuario_completacion                                         AS id_usuario_completacion,
+          NULLIF(TRIM(CONCAT(emp_cierre.nombres, ' ', emp_cierre.apellidos)), '')
+                                                                          AS completador_nombre,
+          COALESCE(
+              (SELECT jsonb_agg(
+                  jsonb_build_object(
+                      'id_asignacion',     ato.id_asignacion,
+                      'id_trabajador',     ato.id_trabajador,
+                      'username',          u_ato.username,
+                      'nombre_trabajador', NULLIF(TRIM(CONCAT(emp_ato.nombres, ' ', emp_ato.apellidos)), ''),
+                      'id_rol',            ato.id_rol,
+                      'rol',               rt_ato.nombre,
+                      'es_responsable',    ato.es_responsable,
+                      'fecha_asignacion',  ato.fecha_asignacion
+                  ) ORDER BY ato.es_responsable DESC, ato.fecha_asignacion ASC
+              )
+              FROM work_orders.asignacion_trabajador_orden ato
+              LEFT JOIN public.usuarios            u_ato   ON u_ato.usuario_id   = ato.id_trabajador
+              LEFT JOIN public.empleados           emp_ato ON emp_ato.usuario_id = ato.id_trabajador
+              LEFT JOIN work_orders.rol_trabajador rt_ato  ON rt_ato.id_rol      = ato.id_rol
+              WHERE ato.id_orden_trabajo = ot.id_orden_trabajo
+                AND ato.is_deleted       = FALSE),
+              '[]'::jsonb
+          )                                                               AS personal_asignado,
 
           -- ── Último movimiento (para "última actualización" en el portal) ──────────
-          (SELECT h.fecha_cambio
-          FROM work_orders.historial_estado_orden_trabajo h
-          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
-          ORDER BY h.fecha_cambio DESC LIMIT 1)                         AS ultima_actualizacion,
-          (SELECT h.descripcion_cambio
-          FROM work_orders.historial_estado_orden_trabajo h
-          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
-          ORDER BY h.fecha_cambio DESC LIMIT 1)                         AS ultimo_comentario_tecnico,
+          ult_h.fecha_cambio                                              AS ultima_actualizacion,
+          ult_h.descripcion_cambio                                        AS ultimo_comentario_tecnico,
 
           -- ── Evidencias fotográficas (el cliente puede ver las fotos del trabajo) ───
           (SELECT COUNT(*) FROM work_orders.adjuntos_orden_trabajo a
-          WHERE a.id_orden_trabajo = ot.id_orden_trabajo AND a.is_deleted = FALSE
+           WHERE a.id_orden_trabajo = ot.id_orden_trabajo AND a.is_deleted = FALSE
           )::INT                                                          AS total_fotos_evidencia,
           COALESCE(
               (SELECT jsonb_agg(jsonb_build_object(
-                  'nombre',       a.nombre_archivo,
-                  'url',          a.url_archivo,
-                  'tipo',         a.tipo_adjunto,
-                  'fecha_carga',  a.created_at
-              ) ORDER BY a.created_at)
+                  'id_adjunto',    a.id_adjunto,
+                  'nombre',        a.nombre_archivo,
+                  'url',           a.url_archivo,
+                  'tipo',          a.tipo_adjunto,
+                  'mime_type',     a.mime_type,
+                  'evidence_step', a.codigo_etapa_evidencia,
+                  'fecha_carga',   a.created_at
+              ) ORDER BY a.created_at ASC)
               FROM work_orders.adjuntos_orden_trabajo a
               WHERE a.id_orden_trabajo = ot.id_orden_trabajo AND a.is_deleted = FALSE),
               '[]'::jsonb
           )                                                               AS fotos_evidencia,
 
+          -- ── Conteos y costos resumidos ────────────────────────────────────────────
+          (SELECT COUNT(*) FROM work_orders.observaciones_orden_trabajo o
+           WHERE o.id_orden_trabajo = ot.id_orden_trabajo AND o.is_deleted = FALSE
+          )::INT                                                          AS observaciones_total,
+          (SELECT COUNT(*) FROM work_orders.detalle_orden_trabajo_material m
+           WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE
+          )::INT                                                          AS materiales_total,
+          (SELECT COALESCE(SUM(m.subtotal), 0) FROM work_orders.detalle_orden_trabajo_material m
+           WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE
+          )::NUMERIC(12,2)                                                AS costo_total_materiales,
+          (SELECT COALESCE(SUM(c.total), 0) FROM work_orders.costo_adicional_orden c
+           WHERE c.id_orden_trabajo = ot.id_orden_trabajo AND c.is_deleted = FALSE
+          )::NUMERIC(12,2)                                                AS costo_total_adicionales,
+          (
+              (SELECT COALESCE(SUM(m.subtotal), 0) FROM work_orders.detalle_orden_trabajo_material m
+               WHERE m.id_orden_trabajo = ot.id_orden_trabajo AND m.is_deleted = FALSE) +
+              (SELECT COALESCE(SUM(c.total), 0) FROM work_orders.costo_adicional_orden c
+               WHERE c.id_orden_trabajo = ot.id_orden_trabajo AND c.is_deleted = FALSE)
+          )::NUMERIC(12,2)                                                AS costo_total_orden,
+
           -- ── Checklist de seguridad: revisión previa de preparación ────────────────
-          (SELECT ip.pasa_revision
-          FROM work_orders.inspeccion_preparacion ip
-          WHERE ip.id_orden_trabajo = ot.id_orden_trabajo AND ip.is_deleted = FALSE
-          ORDER BY ip.created_at DESC LIMIT 1)                          AS checklist_aprobado,
+          ic.pasa_revision                                                AS checklist_aprobado,
+          ic.observaciones                                                AS observaciones_checklist,
+          (SELECT COUNT(*) FROM work_orders.inspeccion_preparacion ip
+           WHERE ip.id_orden_trabajo = ot.id_orden_trabajo
+             AND ip.pasa_revision    = FALSE
+          )::INT                                                          AS rechazos_checklist,
 
           -- ── Control de calidad: si el trabajo fue aprobado técnicamente ───────────
-          (SELECT cc.trabajo_aprobado
-          FROM work_orders.control_calidad cc
-          WHERE cc.id_orden_trabajo = ot.id_orden_trabajo AND cc.is_deleted = FALSE
-          ORDER BY cc.created_at DESC LIMIT 1)                          AS trabajo_aprobado_calidad,
-          (SELECT cc.comentarios
-          FROM work_orders.control_calidad cc
-          WHERE cc.id_orden_trabajo = ot.id_orden_trabajo AND cc.is_deleted = FALSE
-          ORDER BY cc.created_at DESC LIMIT 1)                          AS comentarios_calidad,
+          cc.trabajo_aprobado                                             AS trabajo_aprobado_calidad,
+          cc.comentarios                                                  AS comentarios_calidad,
+          (SELECT COUNT(*) FROM work_orders.control_calidad cq
+           WHERE cq.id_orden_trabajo = ot.id_orden_trabajo
+             AND cq.trabajo_aprobado = FALSE AND cq.is_deleted = FALSE
+          )::INT                                                          AS rechazos_calidad,
 
           -- ── Encuesta de satisfacción (¿ya fue calificada?) ────────────────────────
           es.calificacion                                                 AS calificacion_satisfaccion,
@@ -2554,34 +2869,78 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
           cs.fecha_restablecido,
           cs.notificacion_enviada                                         AS corte_notificado,
 
+          -- ── Orden padre (jerarquía) ───────────────────────────────────────────────
+          ot.id_orden_padre,
+          ot_padre.codigo_orden                                           AS codigo_orden_padre,
+
           -- ── Timeline completo (historial de estados para el stepper del cliente) ──
-          (SELECT jsonb_agg(
-              jsonb_build_object(
-                  'estado',         h.estado_nuevo,
-                  'estadoLabel',    h2.nombre,
-                  'estadoAnterior', h.estado_anterior,
-                  'fecha',          h.fecha_cambio,
-                  'comentario',     h.descripcion_cambio
-              ) ORDER BY h.fecha_cambio
-          )
-          FROM work_orders.historial_estado_orden_trabajo h
-          JOIN work_orders.cat_estado_orden h2 ON h2.codigo = h.estado_nuevo
-          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+          COALESCE(
+              (SELECT jsonb_agg(
+                  jsonb_build_object(
+                      'estado',          h.estado_nuevo,
+                      'estadoLabel',     h2.nombre,
+                      'estadoAnterior',  h.estado_anterior,
+                      'fecha',           h.fecha_cambio,
+                      'comentario',      h.descripcion_cambio,
+                      'usuario_id',      h.id_usuario,
+                      'usuarioUsername', u_h.username,
+                      'usuarioNombre',   NULLIF(TRIM(CONCAT(emp_h.nombres, ' ', emp_h.apellidos)), '')
+                  ) ORDER BY h.fecha_cambio ASC, h.id_historial ASC
+              )
+              FROM work_orders.historial_estado_orden_trabajo h
+              JOIN work_orders.cat_estado_orden h2 ON h2.codigo = h.estado_nuevo
+              LEFT JOIN public.usuarios  u_h   ON u_h.usuario_id   = h.id_usuario
+              LEFT JOIN public.empleados emp_h ON emp_h.usuario_id = h.id_usuario
+              WHERE h.id_orden_trabajo = ot.id_orden_trabajo),
+              '[]'::jsonb
           )                                                               AS historial_estados
 
       FROM tramites.solicitud_orden_trabajo         sot
-      JOIN  work_orders.orden_trabajo                 ot   ON ot.id_orden_trabajo  = sot.id_orden_trabajo
-      JOIN  work_orders.cat_estado_orden              eot  ON eot.codigo           = ot.estado
-      JOIN  work_orders.tipo_trabajo                  tt   ON tt.id_tipo_trabajo   = ot.id_tipo_trabajo
-      JOIN  work_orders.departamento_trabajo          dep  ON dep.id_departamento  = tt.id_departamento
-      JOIN  work_orders.prioridad_orden_trabajo       pot  ON pot.id_prioridad     = ot.id_prioridad
-      -- personal gestionado en asignacion_trabajador_orden
-      LEFT JOIN public.usuarios                       ua   ON ua.usuario_id        = ot.usuario_asignado
-      LEFT JOIN public.empleados                      emp_asig ON emp_asig.usuario_id = ot.usuario_asignado
-      LEFT JOIN work_orders.encuesta_satisfaccion     es
+      JOIN  work_orders.orden_trabajo               ot       ON ot.id_orden_trabajo   = sot.id_orden_trabajo
+      JOIN  work_orders.cat_estado_orden            eot      ON eot.codigo            = ot.estado
+      JOIN  work_orders.cat_origen_orden            coo      ON coo.codigo            = ot.origen
+      JOIN  work_orders.tipo_trabajo                tt       ON tt.id_tipo_trabajo    = ot.id_tipo_trabajo
+      JOIN  work_orders.departamento_trabajo        dep      ON dep.id_departamento   = tt.id_departamento
+      JOIN  work_orders.prioridad_orden_trabajo     pot      ON pot.id_prioridad      = ot.id_prioridad
+      LEFT JOIN public.usuarios                     ua       ON ua.usuario_id         = ot.usuario_asignado
+      LEFT JOIN public.empleados                    emp_asig ON emp_asig.usuario_id   = ot.usuario_asignado
+      LEFT JOIN public.empleados                    emp_cierre ON emp_cierre.usuario_id = ot.usuario_completacion
+      LEFT JOIN LATERAL (
+          SELECT h.fecha_cambio, h.descripcion_cambio
+          FROM work_orders.historial_estado_orden_trabajo h
+          WHERE h.id_orden_trabajo = ot.id_orden_trabajo
+          ORDER BY h.fecha_cambio DESC, h.id_historial DESC
+          LIMIT 1
+      ) ult_h ON TRUE
+      LEFT JOIN LATERAL (
+          SELECT ip.pasa_revision, ip.observaciones
+          FROM work_orders.inspeccion_preparacion ip
+          WHERE ip.id_orden_trabajo = ot.id_orden_trabajo
+            AND ip.is_deleted       = FALSE
+          ORDER BY ip.created_at DESC
+          LIMIT 1
+      ) ic ON TRUE
+      LEFT JOIN LATERAL (
+          SELECT q.trabajo_aprobado, q.comentarios
+          FROM work_orders.control_calidad q
+          WHERE q.id_orden_trabajo = ot.id_orden_trabajo
+            AND q.is_deleted       = FALSE
+          ORDER BY q.created_at DESC
+          LIMIT 1
+      ) cc ON TRUE
+      LEFT JOIN work_orders.encuesta_satisfaccion   es
             ON es.id_orden_trabajo = ot.id_orden_trabajo AND es.is_deleted = FALSE
-      LEFT JOIN work_orders.corte_servicio            cs
-            ON cs.id_orden_trabajo = ot.id_orden_trabajo AND cs.is_deleted = FALSE
+      LEFT JOIN LATERAL (
+          SELECT s.tipo_corte, s.sector_afectado, s.fecha_inicio,
+                 s.fecha_fin_estimada, s.fecha_restablecido, s.notificacion_enviada
+          FROM work_orders.corte_servicio s
+          WHERE s.id_orden_trabajo = ot.id_orden_trabajo
+            AND s.is_deleted       = FALSE
+          ORDER BY s.created_at DESC
+          LIMIT 1
+      ) cs ON TRUE
+      LEFT JOIN work_orders.orden_trabajo           ot_padre
+            ON ot_padre.id_orden_trabajo = ot.id_orden_padre
 
       WHERE sot.id_solicitud::text = $1
         AND ot.is_deleted    = FALSE
@@ -2621,12 +2980,16 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
     const term = searchValue?.trim() ? `%${searchValue.trim()}%` : null;
 
     const query: string = `
-
       SELECT
         ot.id_orden_trabajo::TEXT                       AS work_order_id,
         ot.codigo_orden                                 AS order_code,
+        ot.numero_secuencial                            AS sequential_number,
+        ot.version                                      AS version,
         ot.origen                                       AS origin,
-        ot.id_tipo_trabajo                              AS work_type_id,   -- ✅ alias ot.
+        coo.nombre                                      AS origin_label,
+        ot.id_entidad_origen::TEXT                      AS origin_entity_id,
+        ot.codigo_entidad_origen                        AS origin_entity_code,
+        ot.id_tipo_trabajo                              AS work_type_id,
         tt.nombre                                       AS work_type_name,
         ot.id_prioridad                                 AS priority_id,
         ot.id_cliente::TEXT                             AS client_id,
@@ -2645,39 +3008,68 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
 
         ot.fecha_creacion                               AS creation_date,
         ot.fecha_asignacion                             AS assignation_date,
+        ot.fecha_inicio_campo                           AS field_start_date,
         ot.fecha_completada                             AS completion_date,
+        ot.created_at                                   AS created_at,
+        ot.updated_at                                   AS updated_at,
         ot.estado                                       AS status,
+        ceo.nombre                                      AS status_label,
         ot.descripcion                                  AS description,
+        ot.descripcion_finalizacion                     AS finalization_description,
         ot.direccion                                    AS location,
+        ot.ubicacion_detalles                           AS location_details,
+        ot.escala_supervisor                            AS escalated_to_supervisor,
+        ot.motivo_escalamiento                          AS escalation_reason,
+        pot.sla_horas                                   AS sla_hours,
+        (pot.sla_horas - (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600))
+            ::NUMERIC(10,2)                             AS sla_remaining_hours,
+        CASE
+          WHEN (EXTRACT(EPOCH FROM (COALESCE(ot.fecha_completada, NOW()) - ot.fecha_creacion)) / 3600) > pot.sla_horas
+            THEN TRUE
+          ELSE FALSE
+        END                                             AS sla_expired,
+        ot.id_orden_padre::TEXT                         AS parent_order_id,
         ot.created_by::TEXT                             AS created_user_id,
         ot.usuario_asignado::TEXT                       AS assigned_user_id,
         empl.ciudadano_id::TEXT                         AS assigned_username,
-        empl.nombres || ' ' || empl.apellidos           AS assigned_names,
+        NULLIF(TRIM(CONCAT(empl.nombres, ' ', empl.apellidos)), '')
+                                                        AS assigned_names,
         ot.usuario_completacion::TEXT                   AS completed_user_id,
         empl_comp.ciudadano_id::TEXT                    AS completed_username,
-        empl_comp.nombres || ' ' || empl_comp.apellidos AS completed_names,
+        NULLIF(TRIM(CONCAT(empl_comp.nombres, ' ', empl_comp.apellidos)), '')
+                                                        AS completed_names,
         public.ST_AsText(ot.geom_punto)                 AS coordinates,
         ot.metadata::TEXT                               AS metadata,
         ot.clave_catastral                              AS cadastral_key,
-        dt.id_departamento AS department_id,
-        dt.nombre as department_name,
-        pot.nivel as priority_level
+        ot.is_deleted                                   AS is_deleted,
+        dt.id_departamento                              AS department_id,
+        dt.nombre                                       AS department_name,
+        pot.nivel                                       AS priority_level
 
-      FROM work_orders.orden_trabajo ot                          -- ✅ alias ot
+      FROM work_orders.orden_trabajo ot
       INNER JOIN work_orders.tipo_trabajo tt ON tt.id_tipo_trabajo = ot.id_tipo_trabajo
-      LEFT JOIN empleados empl ON empl.usuario_id = ot.usuario_asignado
-      LEFT JOIN empleados empl_comp ON empl_comp.usuario_id = ot.usuario_completacion
-      LEFT  JOIN public.cliente        c    ON c.cliente_id        = ot.id_cliente
-      LEFT  JOIN public.ciudadano      ciud ON ciud.ciudadano_id   = c.cliente_id
-      LEFT  JOIN public.empresa        emp  ON emp.cliente_id      = c.cliente_id
-      LEFT JOIN work_orders.departamento_trabajo dt on tt.id_departamento = dt.id_departamento
-      LEFT JOIN work_orders.prioridad_orden_trabajo pot on ot.id_prioridad = pot.id_prioridad
-      WHERE  ot.is_deleted = FALSE
+      LEFT JOIN work_orders.cat_estado_orden ceo ON ceo.codigo = ot.estado
+      LEFT JOIN work_orders.cat_origen_orden coo ON coo.codigo = ot.origen
+      LEFT JOIN public.empleados empl ON empl.usuario_id = ot.usuario_asignado
+      LEFT JOIN public.empleados empl_comp ON empl_comp.usuario_id = ot.usuario_completacion
+      LEFT JOIN public.cliente c ON c.cliente_id = ot.id_cliente
+      LEFT JOIN public.ciudadano ciud ON ciud.ciudadano_id = c.cliente_id
+      LEFT JOIN LATERAL (
+        SELECT e.*
+        FROM public.empresa e
+        WHERE e.cliente_id = c.cliente_id
+           OR e.ruc        = c.cliente_id
+        LIMIT 1
+      ) emp ON c.cliente_id IS NOT NULL
+      LEFT JOIN work_orders.departamento_trabajo dt ON tt.id_departamento = dt.id_departamento
+      LEFT JOIN work_orders.prioridad_orden_trabajo pot ON ot.id_prioridad = pot.id_prioridad
+      WHERE ot.is_deleted = FALSE
       AND (
         $1::text IS NULL
         OR ot.codigo_orden ILIKE $1::text
         OR ot.id_cliente::TEXT ILIKE $1::text
         OR ot.clave_catastral ILIKE $1::text
+        OR ot.codigo_entidad_origen ILIKE $1::text
       )
       AND (
         $4::text IS NULL
@@ -2689,8 +3081,8 @@ export class PostgresqlProcessWorkOrderPersistence implements InterfaceProcessWo
             AND ato.is_deleted = FALSE
         )
       )
-      ORDER  BY ot.fecha_creacion DESC
-      LIMIT  COALESCE($2::int, 100)
+      ORDER BY ot.fecha_creacion DESC
+      LIMIT COALESCE($2::int, 100)
       OFFSET COALESCE($3::int, 0);
       `;
     const values = [term, toNull(limit), toNull(offset), filterUserId];

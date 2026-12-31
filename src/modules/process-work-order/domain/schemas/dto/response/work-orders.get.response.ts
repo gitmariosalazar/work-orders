@@ -1,7 +1,9 @@
 export interface TrabajadorAsignado {
   idAsignacion: string; // UUID
   idTrabajador: string; // UUID
-  nombreTrabajador: string;
+  username?: string | null;
+  nombreTrabajador: string | null;
+  idRol?: number | null;
   rol: string | null;
   esResponsable: boolean;
   fechaAsignacion: string; // ISO Timestamp
@@ -10,6 +12,7 @@ export interface TrabajadorAsignado {
 export interface MaterialUtilizado {
   idDetalle: string; // UUID
   idMaterial: string; // UUID
+  codigoMaterial?: string | null;
   nombreMaterial: string | null; // ALTER TABLE agregado
   descripcion: string | null; // ALTER TABLE agregado
   cantidad: number;
@@ -32,6 +35,26 @@ export interface ObservacionBitacora {
   texto: string;
   fecha: string; // ISO Timestamp
   autorId: string; // UUID
+  autorUsername?: string | null;
+  autorNombre?: string | null;
+}
+
+export interface InspeccionDetalleItem {
+  idDetalle: string; // UUID
+  codigoItem: string;
+  nombreItem: string | null;
+  cumple: boolean;
+  observacion: string | null;
+  fecha: string; // ISO Timestamp
+}
+
+export interface ControlCalidadDetalleItem {
+  idDetalle: string; // UUID
+  codigoItem: string;
+  nombreItem: string | null;
+  cumple: boolean;
+  observacion: string | null;
+  fecha: string; // ISO Timestamp
 }
 
 export interface CostoAdicional {
@@ -49,12 +72,17 @@ export interface HitoHistorialTimeline {
   fecha: string; // ISO Timestamp
   comentario: string | null;
   usuarioId?: string; // Incluido en la Query 2
+  usuarioUsername?: string | null;
+  usuarioNombre?: string | null;
 }
 
 export interface FotoEvidenciaCliente {
+  idAdjunto?: string; // UUID
   nombre: string;
   url: string;
   tipo: string;
+  mimeType?: string | null;
+  evidenceStep?: string | null;
   fechaCarga: string; // ISO Timestamp
 }
 
@@ -121,15 +149,19 @@ export interface OrdenTrabajoDetalle {
   version: number;
   estado: string;
   estadoLabel: string;
+  estadoDescripcion?: string | null;
   origen: string;
   origenLabel: string;
   codigoEntidadOrigen: string | null; // Código de la entidad origen (ej: "SOLICITUD-12345")
   idEntidadOrigen: string | null; // UUID o ID del trámite origen
 
   // ── Clasificación ──
+  idTipoTrabajo?: number;
   tipoTrabajo: string;
   tipoTrabajoDescripcion: string | null;
+  idDepartamento?: number;
   departamento: string;
+  idPrioridad?: number;
   prioridad: string;
   slaHoras: number;
 
@@ -148,10 +180,12 @@ export interface OrdenTrabajoDetalle {
 
   // ── Descripción y Metadata ──
   descripcion: string | null;
+  descripcionFinalizacion?: string | null;
   metadata: Record<string, any> | null; // Campo JSONB nativo
 
   // ── Métricas de Tiempo ──
   fechaCreacion: string; // ISO Timestamp
+  fechaCreacionEs?: string; // Ej: "06 de junio, 2026"
   fechaAsignacion: string | null;
   fechaInicioCampo: string | null;
   fechaCompletada: string | null;
@@ -166,19 +200,28 @@ export interface OrdenTrabajoDetalle {
   escalaSupervisor: boolean;
   motivoEscalamiento: string | null;
   cumpleSla: boolean;
+  slaVencido?: boolean;
   horasRestantesSla: number;
+
+  // ── Último Movimiento ──
+  ultimoMovimiento?: string | null;
+  ultimoComentario?: string | null;
+  ultimoEstadoCodigo?: string | null;
 
   // ── Asignación Operativa ──
   tipoAsignacion: 'INDIVIDUAL' | 'SIN_ASIGNAR';
+  idUsuarioAsignado?: string | null;
   inspectorUsername: string | null;
   inspectorNombre: string | null;
   idUsuarioAsignacion: string | null;
+  asignadorUsername?: string | null;
   nombreAsignador: string | null;
   idUsuarioCompletacion: string | null;
+  completadorUsername?: string | null;
   nombreCompletador: string | null;
   idUsuarioCreador: string;
   creadorUsername: string;
-  creadorNombre: string;
+  creadorNombre: string | null;
 
   // ── Cliente Vinculado ──
   idCliente: string | null;
@@ -199,16 +242,21 @@ export interface OrdenTrabajoDetalle {
   idInspeccion: string | null; // UUID
   checklistAprobado: boolean | null;
   observacionesChecklist: string | null;
+  rechazosChecklist?: number;
+  inspeccionDetalles?: InspeccionDetalleItem[];
 
   // ── Control de Calidad ──
   idControl: string | null; // UUID
   calidadAprobada: boolean | null;
   comentariosCalidad: string | null;
+  rechazosCalidad?: number;
+  calidadDetalles?: ControlCalidadDetalleItem[];
 
   // ── Encuesta de Satisfacción ──
   idEncuesta: string | null; // UUID
   calificacionSatisfaccion: number | null;
   comentariosSatisfaccion: string | null;
+  encuestaCompletada?: boolean;
 
   // ── Corte de Servicio Vinculado ──
   idCorte: string | null; // UUID
@@ -222,6 +270,9 @@ export interface OrdenTrabajoDetalle {
   // ── Orden Padre (Jerarquía) ──
   idOrdenPadre: string | null; // UUID
   codigoOrdenPadre: string | null;
+
+  // ── Timeline Completo ──
+  historial?: HitoHistorialTimeline[];
 }
 
 export interface OrdenTrabajoTracking {
@@ -229,30 +280,49 @@ export interface OrdenTrabajoTracking {
   idOrdenTrabajo: string; // UUID
   codigoOrden: string;
   numeroSecuencial: number;
+  version?: number;
   origen: string;
+  origenLabel?: string;
   idEntidadOrigen: string | null; // UUID o ID del trámite origen
+  codigoEntidadOrigen?: string | null;
 
   // ── Clasificación ──
+  idTipoTrabajo?: number;
   tipoTrabajo: string;
+  tipoTrabajoDescripcion?: string | null;
+  idDepartamento?: number;
   departamento: string;
+  idPrioridad?: number;
   prioridad: string;
   slaHoras: number;
 
   // ── Ubicación ──
   direccion: string | null;
+  ubicacionDetalles?: string | null;
   claveCatastral: string | null;
+  latitud?: number | null;
+  longitud?: number | null;
+
+  // ── Descripción y Metadata ──
+  descripcion?: string | null;
+  descripcionFinalizacion?: string | null;
+  metadata?: Record<string, any> | null;
 
   // ── Fechas Formateadas y Hitos ──
   fechaCreacionEs: string; // Ej: "06 de junio, 2026"
   estadoCodigo: string;
   estadoActualLabel: string;
+  estadoDescripcion?: string | null;
 
   // ── SLA e Indicadores de Proceso ──
   escalaSupervisor: boolean;
   motivoEscalamiento: string | null;
   diasEnProceso: number;
   horasTotalesProceso: number;
-  horasHastaAsignacion: number;
+  horasHastaAsignacion: number | null;
+  horasEjecucionCampo?: number | null;
+  horasRestantesSla?: number;
+  cumpleSla?: boolean;
   slaVencido: boolean;
 
   // ── Hitos de Tiempo Crudos ──
@@ -272,18 +342,57 @@ export interface OrdenTrabajoTracking {
   adjuntosTotal: number;
   materialesTotal: number;
   costoTotalMateriales: number;
+  costosAdicionalesTotal?: number;
   costoTotalAdicionales: number;
+  costoTotalOrden?: number;
   observacionesTotal: number;
   rechazosCalidad: number;
   rechazosChecklist: number;
 
-  // ── Asignación ──
+  // ── Asignación y Trazabilidad de Usuarios ──
   tipoAsignacion: 'INDIVIDUAL' | 'SIN_ASIGNAR';
+  idUsuarioAsignado?: string | null;
   asignadoUsername: string | null;
   asignadoNombre: string | null;
+  idUsuarioAsignacion?: string | null;
+  nombreAsignador?: string | null;
+  idUsuarioCompletacion?: string | null;
+  completadorUsername?: string | null;
+  nombreCompletador?: string | null;
+  idUsuarioCreador?: string;
+  creadorUsername?: string | null;
+  creadorNombre?: string | null;
+  personalAsignadoTotal?: number;
+  personalAsignado?: TrabajadorAsignado[];
 
-  // ── Calificación ──
+  // ── Checklist / Inspección de Preparación Vigente ──
+  idInspeccion?: string | null;
+  checklistAprobado?: boolean | null;
+  observacionesChecklist?: string | null;
+
+  // ── Control de Calidad Vigente ──
+  idControl?: string | null;
+  calidadAprobada?: boolean | null;
+  comentariosCalidad?: string | null;
+
+  // ── Calificación / Encuesta de Satisfacción ──
+  idEncuesta?: string | null;
   calificacionSatisfaccion: number | null;
+  comentariosSatisfaccion?: string | null;
+  encuestaCompletada?: boolean;
+
+  // ── Corte de Servicio Vinculado ──
+  idCorte?: string | null;
+  tipoCorte?: string | null;
+  sectorAfectado?: string | null;
+  corteFechaInicio?: string | null;
+  corteFechaFinEstimada?: string | null;
+  corteFechaRestablecido?: string | null;
+  corteNotificado?: boolean | null;
+
+  // ── Orden Padre (Jerarquía) ──
+  idOrdenPadre?: string | null;
+  codigoOrdenPadre?: string | null;
 
   // ── Cliente ──
   idCliente: string | null;
@@ -298,11 +407,18 @@ export interface OrdenTrabajoVistaCliente {
   tipoOrden: string; // De solicitud_orden_trabajo: 'INSPECCION' | 'INSTALACION'
   codigoOrden: string; // Ej: OT-2026-0000001
   numeroSecuencial: number;
+  origen?: string;
+  origenLabel?: string;
+  idEntidadOrigen?: string | null;
+  codigoEntidadOrigen?: string | null;
+  claveCatastral?: string | null;
 
   // ── Detalles y Descripciones ──
   tipoTrabajo: string; // De cat trabajo.nombre
   departamentoEjecutor: string;
   descripcion: string; // COALESCE(ot.descripcion, ot.metadata->>'descripcion', '')
+  descripcionFinalizacion?: string | null;
+  metadata?: Record<string, any> | null;
 
   // ── Estado y Progreso en UI ──
   estadoCodigo: string; // Código interno del estado (NOTIFICADA, EN_PROCESO, etc.)
@@ -313,11 +429,18 @@ export interface OrdenTrabajoVistaCliente {
   // ── SLA y Gestión de Tiempos ──
   prioridad: string;
   slaHoras: number;
+  escalaSupervisor?: boolean;
+  motivoEscalamiento?: string | null;
   cumpleSla: boolean;
+  slaVencido?: boolean;
+  horasTotalesProceso?: number;
+  horasRestantesSla?: number;
   fechaCreacion: string; // ISO Timestamp
   fechaAsignacion: string | null;
   fechaInicioCampo: string | null;
   fechaCompletada: string | null;
+  createdAt?: string;
+  updatedAt?: string;
   diasEnProceso: number;
   fechaCreacionEs: string; // Ej: "06 de junio, 2026"
 
@@ -329,8 +452,12 @@ export interface OrdenTrabajoVistaCliente {
 
   // ── Datos del Ejecutor Técnico ──
   tipoAsignacion: 'TECNICO_INDIVIDUAL' | 'PENDIENTE_ASIGNACION';
+  idUsuarioAsignado?: string | null;
   tecnicoUsername: string | null;
   tecnicoNombre: string | null;
+  idUsuarioCompletacion?: string | null;
+  completadorNombre?: string | null;
+  personalAsignado?: TrabajadorAsignado[];
 
   // ── Última Actualización del Portal ──
   ultimaActualizacion: string | null; // ISO Timestamp del último historial
@@ -340,10 +467,20 @@ export interface OrdenTrabajoVistaCliente {
   totalFotosEvidencia: number;
   fotosEvidencia: FotoEvidenciaCliente[]; // COALESCE → nunca null, puede ser []
 
+  // ── Conteos y Costos Resumidos ──
+  observacionesTotal?: number;
+  materialesTotal?: number;
+  costoTotalMateriales?: number;
+  costoTotalAdicionales?: number;
+  costoTotalOrden?: number;
+
   // ── Validaciones y Filtros Internos de Calidad / Seguridad ──
   checklistAprobado: boolean | null; // inspeccion_preparacion.pasa_revision
+  observacionesChecklist?: string | null;
+  rechazosChecklist?: number;
   trabajoAprobadoCalidad: boolean | null; // control_calidad.trabajo_aprobado
   comentariosCalidad: string | null; // control_calidad.comentarios
+  rechazosCalidad?: number;
 
   // ── Feedback (Satisfacción del Usuario) ──
   calificacionSatisfaccion: number | null; // 1–5
@@ -358,8 +495,12 @@ export interface OrdenTrabajoVistaCliente {
   fechaRestablecido: string | null; // ISO Timestamp
   corteNotificado: boolean | null;
 
+  // ── Orden Padre (Jerarquía) ──
+  idOrdenPadre?: string | null;
+  codigoOrdenPadre?: string | null;
+
   // ── Cliente Vinculado ──
-  idCliente: string | null; // ot.id_cliente (faltaba en versión anterior)
+  idCliente: string | null; // ot.id_cliente
 
   // ── Stepper / Timeline Completo para el Portal del Cliente ──
   historialEstados: HitoHistorialTimeline[] | null; // null si aún no hay historial
@@ -368,21 +509,38 @@ export interface OrdenTrabajoVistaCliente {
 export interface WorkOrderListItem {
   workOrderId: string;
   orderCode: string;
+  sequentialNumber?: number;
+  version?: number;
   origin: string;
+  originLabel?: string;
+  originEntityId?: string | null;
+  originEntityCode?: string | null;
   workTypeId: number;
   workTypeName: string;
   priorityId: number;
-  clientId: string;
+  clientId: string | null;
   clientName: string;
   personType: string;
   status: string;
+  statusLabel?: string;
   creationDate: string;
   assignationDate: string | null;
+  fieldStartDate?: string | null;
   completionDate: string | null;
+  createdAt?: string;
+  updatedAt?: string;
   description: string | null;
+  finalizationDescription?: string | null;
   location: string;
+  locationDetails?: string | null;
   cadastralKey: string | null;
   coordinates: string | null;
+  escalatedToSupervisor?: boolean;
+  escalationReason?: string | null;
+  slaHours?: number;
+  slaRemainingHours?: number;
+  slaExpired?: boolean;
+  parentOrderId?: string | null;
   createdUserId: string;
   assignedUserId: string | null;
   assignedUsername: string | null;
@@ -390,7 +548,7 @@ export interface WorkOrderListItem {
   completedUserId: string | null;
   completedUsername: string | null;
   completedNames: string | null;
-  metadata: string | null;
+  metadata: Record<string, any> | null;
   isDeleted: boolean;
   departmentId?: number;
   departmentName?: string;
